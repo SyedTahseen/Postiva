@@ -23,3 +23,4 @@ On Koyeb: builder = Dockerfile, port 8000, set the env variables from `.env.exam
 - Queued videos live on the server disk (`data/uploads`) until posted. Free hosts that restart or
   sleep lose them and cannot post while asleep.
 - Admin & access control: set `ADMIN_USERNAME` and `ADMIN_PASSWORD` in `.env` and sign in at `/admin/login` to open the standalone Admin panel (`/admin`). Public signups stay `pending` until approved by the admin, and regular users cannot become admins.
+- `SECRET_KEY` is required (16+ random chars) and the app refuses to start on a non-localhost `BASE_URL` without it. `PUBLISH_WORKERS` (default 3) sets how many scheduled videos publish in parallel.

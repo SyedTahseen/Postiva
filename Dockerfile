@@ -18,5 +18,5 @@ RUN mkdir -p /app/data && useradd -m appuser && chown -R appuser /app
 USER appuser
 EXPOSE 8000
 VOLUME /app/data
-# Exactly 1 worker so the scheduler runs once; threads handle web requests.
-CMD ["gunicorn", "-w", "1", "--threads", "4", "--timeout", "3600", "-b", "0.0.0.0:8000", "app:app"]
+# 1 worker so the scheduler runs once; 16 threads so long uploads cannot starve the API.
+CMD ["gunicorn", "-w", "1", "--threads", "16", "--timeout", "3600", "-b", "0.0.0.0:8000", "app:app"]

@@ -1,4 +1,5 @@
-import base64, hashlib, hmac, io, os, re, json, secrets, time, uuid, datetime as dt
+import base64, hashlib, hmac, io, logging, os, re, json, secrets, threading, time, uuid, datetime as dt
+from concurrent.futures import ThreadPoolExecutor
 from functools import wraps
 import requests
 from bson import ObjectId
@@ -71,7 +72,17 @@ ADMIN_PASSWORD = (E("ADMIN_PASSWORD") or "").strip()
 SUPPORT_EMAIL = (E("SUPPORT_EMAIL") or "").strip()
 
 app = Flask(__name__, static_folder=None)
-app.secret_key = E("SECRET_KEY", "dev-only-change-me")
+_INSECURE_KEYS = {"", "dev-only-change-me", "change-me", "secret"}
+_secret = (E("SECRET_KEY") or "").strip()
+if _secret in _INSECURE_KEYS or len(_secret) < 16:
+    if BASE.startswith("http://localhost") or BASE.startswith("http://127.0.0.1"):
+        # Local development only: random per-process key (sessions reset on restart).
+        _secret = secrets.token_hex(32)
+        logging.getLogger(__name__).warning("SECRET_KEY missing/weak: using a temporary random key (dev only).")
+    else:
+        raise SystemExit("Set SECRET_KEY to a random string of at least 16 characters "
+                         "(e.g. python -c \"import secrets; print(secrets.token_hex(32))\").")
+app.secret_key = _secret
 app.config["MAX_CONTENT_LENGTH"] = MAX_VIDEO_BYTES
 app.config.update(SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_SECURE=BASE.startswith("https"),
                   PERMANENT_SESSION_LIFETIME=dt.timedelta(days=30))
@@ -782,6 +793,14 @@ def download_drive_video_to_disk(u, file_id_or_url):
             pass
         raise
     return saved_name, info["name"]
+
+
+def pop_oauth_state(session_key, received):
+    """One-time OAuth state check. Rejects missing/empty values (None == None must not pass)."""
+    expected = session.pop(session_key, None)
+    if not expected or not received:
+        return False
+    return hmac.compare_digest(str(expected), str(received))
 
 
 # ---------- accounts & auth guards ----------
@@ -1586,7 +1605,8 @@ def api_admin_login():
     d = request.get_json(silent=True) or {}
     name = str(d.get("username", "")).strip().lower()
     pw = str(d.get("password", ""))
-    if hmac.compare_digest(name, ADMIN_USERNAME) and hmac.compare_digest(pw, ADMIN_PASSWORD):
+    if (hmac.compare_digest(name.encode("utf-8"), ADMIN_USERNAME.encode("utf-8"))
+            and hmac.compare_digest(pw.encode("utf-8"), ADMIN_PASSWORD.encode("utf-8"))):
         session.permanent = True
         session["is_admin"] = True
         return jsonify({"authenticated": True, "configured": True, "username": ADMIN_USERNAME})
@@ -1920,13 +1940,19 @@ def connect_drive():
 @page_approved_required
 def google_callback():
     purpose = session.pop("g_purpose", "youtube")
-    if request.args.get("state") != session.get("g_state") or "error" in request.args:
+    code_verifier = session.pop("g_cv", None)
+    state_ok = pop_oauth_state("g_state", request.args.get("state"))
+    if not state_ok or "error" in request.args or "code" not in request.args:
         label = "Google Drive" if purpose == "drive" else "YouTube"
         return redirect(f"/accounts?error={requests.utils.quote(label + ' connection was cancelled')}")
 
     flow = gflow(DRIVE_SCOPES if purpose == "drive" else YT_SCOPES)
-    flow.code_verifier = session.get("g_cv")
-    flow.fetch_token(authorization_response=BASE + request.full_path)
+    flow.code_verifier = code_verifier
+    try:
+        flow.fetch_token(authorization_response=BASE + request.full_path)
+    except Exception as exc:
+        app.logger.warning("Google token exchange failed: %s", exc)
+        return redirect("/accounts?error=Google+sign-in+failed.+Please+try+again")
     creds = flow.credentials
     tok_json = creds.to_json()
     sc = scopes_from_token_json(tok_json)
@@ -2043,16 +2069,19 @@ def connect_facebook():
 @app.route("/facebook/callback")
 @page_approved_required
 def facebook_callback():
-    if request.args.get("state") != session.get("fb_state") or "code" not in request.args:
+    if not pop_oauth_state("fb_state", request.args.get("state")) or "code" not in request.args:
         return redirect("/accounts?error=Facebook+connection+was+cancelled")
     g_url = f"https://graph.facebook.com/{FB_API}"
     r = requests.get(g_url + "/oauth/access_token", params={
         "client_id": E("FB_APP_ID"), "client_secret": E("FB_APP_SECRET"),
-        "redirect_uri": BASE + "/facebook/callback", "code": request.args["code"]}).json()
-    r = requests.get(g_url + "/oauth/access_token", params={  # long-lived => non-expiring page token
+        "redirect_uri": BASE + "/facebook/callback", "code": request.args["code"]}, timeout=20).json()
+    if not r.get("access_token"):
+        msg = (r.get("error") or {}).get("message") or "Facebook authorization failed"
+        return redirect(f"/accounts?error={requests.utils.quote(msg)}")
+    r2 = requests.get(g_url + "/oauth/access_token", params={  # long-lived => non-expiring page token
         "grant_type": "fb_exchange_token", "client_id": E("FB_APP_ID"),
-        "client_secret": E("FB_APP_SECRET"), "fb_exchange_token": r.get("access_token", "")}).json()
-    user_token = r.get("access_token", "")
+        "client_secret": E("FB_APP_SECRET"), "fb_exchange_token": r["access_token"]}, timeout=20).json()
+    user_token = r2.get("access_token") or r["access_token"]
     pages = fetch_facebook_pages_list(user_token)
     if not pages:
         return redirect("/accounts?error=No+Facebook+Page+found.+You+must+be+an+admin+of+a+Page")
@@ -2066,40 +2095,83 @@ def facebook_callback():
     return redirect(f"/accounts?connected={requests.utils.quote(msg)}")
 
 
+FB_CHUNK_FALLBACK = 8 * 1024 * 1024  # used only if Meta does not tell us the chunk range
+
+
+def _fb_json(resp):
+    try:
+        return resp.json()
+    except ValueError:
+        return {"error": {"message": f"HTTP {resp.status_code}: {resp.text[:200]}"}}
+
+
 def upload_facebook(u, p, page_id=None):
+    """Resumable (chunked) Page video upload: start -> transfer chunks -> finish.
+
+    Never holds more than one chunk in memory (the old single multipart POST
+    buffered the entire file in RAM)."""
     pid = page_id if page_id is not None else p.get("fb_page_id")
     pg = get_fb_page_entry(u, page_id=pid, strict=bool(pid))
     if not pg or not pg.get("access_token"):
         raise RuntimeError("Selected Facebook Page is no longer connected.")
     video_path = os.path.join(UPLOADS, p["filename"])
+    file_size = os.path.getsize(video_path)
+    if file_size <= 0:
+        raise RuntimeError("Video file is empty.")
+    token = pg["access_token"]
     fb_url = f"https://graph-video.facebook.com/{FB_API}/{pg['id']}/videos"
-    payload = {
-        "access_token": pg["access_token"],
-        "title": p["title"],
-        "description": p.get("description", ""),
+
+    start = _fb_json(requests.post(fb_url, data={
+        "upload_phase": "start", "file_size": file_size, "access_token": token}, timeout=60))
+    if "upload_session_id" not in start:
+        raise RuntimeError((start.get("error") or {}).get("message") or str(start))
+    session_id = start["upload_session_id"]
+    video_id = start.get("video_id")
+    start_off, end_off = int(start["start_offset"]), int(start["end_offset"])
+
+    with open(video_path, "rb") as fh:
+        stalls = 0
+        while start_off < file_size:
+            fh.seek(start_off)
+            chunk = fh.read((end_off - start_off) or FB_CHUNK_FALLBACK)
+            r = _fb_json(requests.post(
+                fb_url,
+                data={"upload_phase": "transfer", "upload_session_id": session_id,
+                      "start_offset": start_off, "access_token": token},
+                files={"video_file_chunk": ("chunk", chunk, "application/octet-stream")},
+                timeout=600,
+            ))
+            if "start_offset" not in r:
+                raise RuntimeError((r.get("error") or {}).get("message") or str(r))
+            new_start, new_end = int(r["start_offset"]), int(r["end_offset"])
+            stalls = stalls + 1 if new_start == start_off else 0
+            if stalls >= 3:
+                raise RuntimeError("Facebook upload stalled (no progress).")
+            start_off, end_off = new_start, new_end
+    del chunk
+
+    finish_data = {
+        "upload_phase": "finish", "upload_session_id": session_id, "access_token": token,
+        "title": p["title"], "description": p.get("description", ""),
     }
     tf = p.get("thumbnail_filename")
     thumb_path = os.path.join(THUMBS, tf) if tf else None
     r = None
     if thumb_path and os.path.isfile(thumb_path):
-        t_ext = os.path.splitext(tf)[1].lower()
-        t_mime = THUMB_MIME.get(t_ext, "image/jpeg")
-        with open(video_path, "rb") as fh, open(thumb_path, "rb") as tfh:
-            r = requests.post(
-                fb_url,
-                data=payload,
-                files={"source": fh, "thumb": (tf, tfh, t_mime)},
-                timeout=3600,
-            ).json()
-        if "id" not in r:
-            app.logger.warning("Facebook upload with thumbnail failed, retrying without thumbnail: %s", r)
+        t_mime = THUMB_MIME.get(os.path.splitext(tf)[1].lower(), "image/jpeg")
+        with open(thumb_path, "rb") as tfh:
+            r = _fb_json(requests.post(fb_url, data=finish_data,
+                                       files={"thumb": (tf, tfh, t_mime)}, timeout=300))
+        if not r.get("success"):
+            app.logger.warning("Facebook finish with thumbnail failed, retrying without it: %s", r)
             r = None
     if r is None:
-        with open(video_path, "rb") as fh:
-            r = requests.post(fb_url, data=payload, files={"source": fh}, timeout=3600).json()
-    if "id" not in r:
-        raise RuntimeError(r.get("error", {}).get("message", str(r)))
-    return "https://facebook.com/" + r["id"]
+        r = _fb_json(requests.post(fb_url, data=finish_data, timeout=300))
+    if not r.get("success"):
+        raise RuntimeError((r.get("error") or {}).get("message") or str(r))
+    if not video_id:
+        raise RuntimeError("Facebook did not return a video id.")
+    return "https://facebook.com/" + str(video_id)
 
 
 # ---------- Instagram Reels (Meta Graph API) ----------
@@ -2128,7 +2200,7 @@ def connect_instagram():
 @app.route("/instagram/callback")
 @page_approved_required
 def instagram_callback():
-    if request.args.get("state") != session.get("ig_state") or "code" not in request.args:
+    if not pop_oauth_state("ig_state", request.args.get("state")) or "code" not in request.args:
         msg = request.args.get("error_message") or "Instagram connection was cancelled"
         return redirect(f"/accounts?error={requests.utils.quote(msg)}")
     g_url = f"https://graph.facebook.com/{FB_API}"
@@ -2185,7 +2257,8 @@ def upload_instagram(u, p, ig_id=None):
     acct = get_ig_account_entry(u, ig_id=ig_id, strict=bool(ig_id))
     if not acct:
         raise RuntimeError("Selected Instagram account is no longer connected.")
-    token = u.get("ig_user_token") or acct.get("access_token")
+    # Prefer the Page access token (non-expiring) over the 60-day user token.
+    token = acct.get("access_token") or u.get("ig_user_token")
     if not token:
         raise RuntimeError("Instagram token is missing. Please reconnect Instagram.")
 
@@ -2328,7 +2401,8 @@ def connect_tiktok():
 @app.route("/tiktok/callback")
 @page_approved_required
 def tiktok_callback():
-    if request.args.get("state") != session.get("tt_state") or "code" not in request.args:
+    tt_verifier = session.pop("tt_cv", "")
+    if not pop_oauth_state("tt_state", request.args.get("state")) or "code" not in request.args:
         msg = request.args.get("error_description") or "TikTok connection was cancelled"
         return redirect(f"/accounts?error={requests.utils.quote(msg)}")
     now_ts = int(time.time())
@@ -2341,7 +2415,7 @@ def tiktok_callback():
             "code": request.args["code"],
             "grant_type": "authorization_code",
             "redirect_uri": BASE + "/tiktok/callback",
-            "code_verifier": session.get("tt_cv", ""),
+            "code_verifier": tt_verifier,
         },
         timeout=20,
     ).json()
@@ -2587,91 +2661,154 @@ def build_upload_jobs(p):
     return jobs
 
 
+PUBLISH_WORKERS = max(1, int(E("PUBLISH_WORKERS", "3")))
+HEARTBEAT_SECONDS = 30
+STALE_AFTER_SECONDS = 180  # a "posting" post with no heartbeat this long is considered abandoned
+_publish_pool = ThreadPoolExecutor(max_workers=PUBLISH_WORKERS, thread_name_prefix="publish")
+_publish_slots = threading.BoundedSemaphore(PUBLISH_WORKERS)
+
+
+def _utc_ts():
+    return int(time.time())
+
+
+def recover_stale_posts():
+    """Re-queue posts whose worker died (crash / deploy). Posts being actively uploaded by ANY
+    instance keep refreshing `heartbeat_at`, so they are left alone."""
+    cutoff = _utc_ts() - STALE_AFTER_SECONDS
+    posts.update_many(
+        {"status": "posting", "$or": [{"heartbeat_at": {"$lt": cutoff}}, {"heartbeat_at": {"$exists": False}}]},
+        {"$set": {"status": "scheduled"}},
+    )
+
+
+class _Heartbeat:
+    """Keeps a claimed post's lease alive while its uploads run."""
+
+    def __init__(self, post_id):
+        self.post_id, self._stop = post_id, threading.Event()
+        self._t = threading.Thread(target=self._run, daemon=True)
+
+    def _run(self):
+        while not self._stop.wait(HEARTBEAT_SECONDS):
+            try:
+                posts.update_one({"_id": self.post_id, "status": "posting"}, {"$set": {"heartbeat_at": _utc_ts()}})
+            except Exception:
+                pass
+
+    def __enter__(self):
+        self._t.start()
+        return self
+
+    def __exit__(self, *exc):
+        self._stop.set()
+
+
+def _save_job_result(post_id, key, value):
+    """Persist each destination's outcome immediately, so a crash can never cause a re-upload
+    to a destination that already succeeded."""
+    posts.update_one({"_id": post_id}, {"$set": {f"results.{key}": value}})
+
+
+def process_post(p):
+    u = users.find_one({"_id": ObjectId(p["user_id"])}) or {}
+    res = dict(p.get("results") or {})
+    jobs = build_upload_jobs(p)
+
+    def finish(status):
+        posts.update_one({"_id": p["_id"]}, {"$set": {"status": status, "results": res}})
+
+    if not is_approved(u):
+        for job in jobs:
+            res[job["key"]] = {"ok": False, "error": "Account is not approved to publish.",
+                               "platform": job["platform"], "label": job["label"]}
+        return finish("failed")
+
+    pending_jobs = [
+        job for job in jobs
+        if not (res.get(job["key"], {}).get("ok") or (job["legacy_key"] and res.get(job["legacy_key"], {}).get("ok")))
+    ]
+
+    temp_drive_filename = None
+    prep_error = None
+    if pending_jobs:
+        if p.get("source") == "drive" and p.get("drive_file_id"):
+            try:
+                temp_drive_filename, _ = download_drive_video_to_disk(u, p["drive_file_id"])
+                p["filename"] = temp_drive_filename
+            except Exception as e:
+                prep_error = f"Google Drive download failed: {str(e)[:260]}"
+        elif not p.get("filename") or not os.path.exists(os.path.join(UPLOADS, p["filename"])):
+            prep_error = "Video file is missing on server disk. Edit this video to attach a new file."
+
+    if prep_error:
+        for job in pending_jobs:
+            res[job["key"]] = {"ok": False, "error": prep_error, "platform": job["platform"], "label": job["label"]}
+        return finish("failed")
+
+    try:
+        for job in pending_jobs:
+            key = job["key"]
+            try:
+                if job["platform"] == "youtube":
+                    link = upload_youtube(u, p, channel_id=job["target_id"])
+                elif job["platform"] == "facebook":
+                    link = upload_facebook(u, p, page_id=job["target_id"])
+                elif job["platform"] == "instagram":
+                    link = upload_instagram(u, p, ig_id=job["target_id"])
+                else:
+                    link = upload_tiktok(u, p)
+                res[key] = {"ok": True, "link": link, "platform": job["platform"], "label": job["label"]}
+            except Exception as e:
+                res[key] = {"ok": False, "error": str(e)[:300], "platform": job["platform"], "label": job["label"]}
+            _save_job_result(p["_id"], key, res[key])  # persist per destination
+        done = all(
+            res.get(j["key"], {}).get("ok") or (j["legacy_key"] and res.get(j["legacy_key"], {}).get("ok"))
+            for j in jobs
+        )
+        finish("done" if done else "failed")
+        if done and not temp_drive_filename and p.get("filename"):
+            try:
+                os.remove(os.path.join(UPLOADS, p["filename"]))
+            except OSError:
+                pass
+    finally:
+        if temp_drive_filename:
+            try:
+                os.remove(os.path.join(UPLOADS, temp_drive_filename))
+            except OSError:
+                pass
+
+
+def _publish_worker(p):
+    try:
+        with _Heartbeat(p["_id"]):
+            process_post(p)
+    except Exception:
+        app.logger.exception("Publishing post %s crashed", p.get("_id"))
+        try:  # never leave a post stuck in "posting"
+            posts.update_one({"_id": p["_id"], "status": "posting"}, {"$set": {"status": "failed"}})
+        except Exception:
+            pass
+    finally:
+        _publish_slots.release()
+
+
 def run_due():
-    while True:
-        # Atomically claim one due post so it can never be posted twice.
-        p = posts.find_one_and_update({"status": "scheduled", "publish_at": {"$lte": now_utc()}},
-                                      {"$set": {"status": "posting"}},
-                                      return_document=ReturnDocument.AFTER)
+    """Claim due posts (atomically) and hand each to a worker thread, up to PUBLISH_WORKERS at once,
+    so one long upload no longer blocks every other scheduled post."""
+    recover_stale_posts()
+    while _publish_slots.acquire(blocking=False):
+        p = posts.find_one_and_update(
+            {"status": "scheduled", "publish_at": {"$lte": now_utc()}},
+            {"$set": {"status": "posting", "heartbeat_at": _utc_ts()}},
+            sort=[("publish_at", 1)],
+            return_document=ReturnDocument.AFTER,
+        )
         if not p:
+            _publish_slots.release()
             return
-        u = users.find_one({"_id": ObjectId(p["user_id"])}) or {}
-        res = dict(p.get("results") or {})
-        jobs = build_upload_jobs(p)
-        if not is_approved(u):
-            for job in jobs:
-                res[job["key"]] = {
-                    "ok": False,
-                    "error": "Account is not approved to publish.",
-                    "platform": job["platform"],
-                    "label": job["label"],
-                }
-            posts.update_one({"_id": p["_id"]}, {"$set": {"status": "failed", "results": res}})
-            continue
-
-        # Check if any upload job actually still needs to run
-        pending_jobs = [
-            job for job in jobs
-            if not (res.get(job["key"], {}).get("ok") or (job["legacy_key"] and res.get(job["legacy_key"], {}).get("ok")))
-        ]
-
-        temp_drive_filename = None
-        prep_error = None
-        if pending_jobs:
-            if p.get("source") == "drive" and p.get("drive_file_id"):
-                try:
-                    temp_drive_filename, _ = download_drive_video_to_disk(u, p["drive_file_id"])
-                    p["filename"] = temp_drive_filename
-                except Exception as e:
-                    prep_error = f"Google Drive download failed: {str(e)[:260]}"
-            elif not p.get("filename") or not os.path.exists(os.path.join(UPLOADS, p["filename"])):
-                prep_error = "Video file is missing on server disk. Edit this video to attach a new file."
-
-        if prep_error:
-            for job in pending_jobs:
-                res[job["key"]] = {
-                    "ok": False,
-                    "error": prep_error,
-                    "platform": job["platform"],
-                    "label": job["label"],
-                }
-            posts.update_one({"_id": p["_id"]}, {"$set": {"status": "failed", "results": res}})
-            continue
-
-        try:
-            for job in pending_jobs:
-                key = job["key"]
-                try:
-                    if job["platform"] == "youtube":
-                        link = upload_youtube(u, p, channel_id=job["target_id"])
-                    elif job["platform"] == "facebook":
-                        link = upload_facebook(u, p, page_id=job["target_id"])
-                    elif job["platform"] == "instagram":
-                        link = upload_instagram(u, p, ig_id=job["target_id"])
-                    else:
-                        link = upload_tiktok(u, p)
-                    res[key] = {"ok": True, "link": link, "platform": job["platform"], "label": job["label"]}
-                except Exception as e:
-                    res[key] = {"ok": False, "error": str(e)[:300], "platform": job["platform"], "label": job["label"]}
-            done = all(
-                res.get(j["key"], {}).get("ok") or (j["legacy_key"] and res.get(j["legacy_key"], {}).get("ok"))
-                for j in jobs
-            )
-            posts.update_one({"_id": p["_id"]},
-                             {"$set": {"status": "done" if done else "failed", "results": res}})
-            # For uploaded local files (not on-demand Drive downloads), delete once all destinations succeed
-            if done and not temp_drive_filename and p.get("filename"):
-                try:
-                    os.remove(os.path.join(UPLOADS, p["filename"]))
-                except OSError:
-                    pass
-        finally:
-            # Always delete temporary Drive downloads immediately after publishing finishes
-            if temp_drive_filename:
-                try:
-                    os.remove(os.path.join(UPLOADS, temp_drive_filename))
-                except OSError:
-                    pass
+        _publish_pool.submit(_publish_worker, p)
 
 
 # Clean up any leftover temporary Drive downloads from an unexpected server restart
@@ -2682,9 +2819,9 @@ for _fname in os.listdir(UPLOADS):
         except OSError:
             pass
 
-posts.update_many({"status": "posting"}, {"$set": {"status": "scheduled"}})  # recover after a restart
+recover_stale_posts()  # only abandoned posts: in-flight posts of another instance keep their heartbeat
 sched = BackgroundScheduler(daemon=True)
-sched.add_job(run_due, "interval", seconds=30, max_instances=1, coalesce=True)
+sched.add_job(run_due, "interval", seconds=15, max_instances=1, coalesce=True)
 sched.start()
 
 # ---------- serve the React app ----------
