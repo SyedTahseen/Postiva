@@ -46,7 +46,7 @@ export default function Auth({ mode }) {
 
   return (
     <div className="flex min-h-screen flex-col bg-bg">
-      {/* Pipe-inspired minimal header */}
+
       <header className="mx-auto flex h-16 w-full max-w-[1140px] items-center justify-between px-4 sm:px-6 lg:px-10">
         <div className="flex items-center gap-2.5 text-[15px] font-semibold tracking-[-0.01em] text-ink">
           <Logo s={22} />
@@ -74,9 +74,8 @@ export default function Auth({ mode }) {
         </div>
       </header>
 
-      {/* Main Split Content */}
       <main className="mx-auto grid w-full max-w-[1140px] flex-1 grid-cols-1 items-center gap-10 px-4 pb-16 pt-8 sm:px-6 sm:pt-12 lg:grid-cols-12 lg:gap-12 lg:px-10 lg:py-16">
-        {/* Left Editorial Column */}
+
         <section className="min-w-0 lg:col-span-5">
           <div className="eyebrow">{reg ? "Create account" : "Postiva"}</div>
           <h1 className="mt-3.5 text-[38px] font-medium leading-[1.06] tracking-[-0.032em] text-ink sm:text-[48px] lg:text-[54px]">
@@ -105,7 +104,6 @@ export default function Auth({ mode }) {
           </ol>
         </section>
 
-        {/* Right Floating White Form inside Calm Blue Stage */}
         <div className="min-w-0 lg:col-span-7">
           <div className="blue-stage">
             <form
@@ -211,7 +209,6 @@ export default function Auth({ mode }) {
         </div>
       </main>
 
-      {/* Quiet bottom bar anchoring the page like Pipe */}
       <footer className="mx-auto w-full max-w-[1140px] px-4 pb-8 sm:px-6 lg:px-10">
         <div className="flex flex-col justify-between gap-4 rounded-xl border border-line bg-panel px-5 py-5 text-xs text-mute sm:flex-row sm:items-center sm:px-6">
           <div>

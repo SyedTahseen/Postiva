@@ -820,7 +820,7 @@ export default function Admin() {
 
   return (
     <div className="flex min-h-screen flex-col bg-bg">
-      {/* Minimal Standalone Admin Bar */}
+
       <header className="sticky top-0 z-30 border-b border-line/80 bg-bg/90 pt-[env(safe-area-inset-top)] backdrop-blur-md">
         <div className="mx-auto flex h-14 max-w-[1040px] items-center justify-between gap-4 px-4 sm:px-6">
           <div className="flex items-center gap-2.5 text-[14px] font-semibold tracking-[-0.01em] text-ink">
@@ -849,7 +849,7 @@ export default function Admin() {
 
       <main className="mx-auto w-full max-w-[1040px] flex-1 px-4 pb-16 pt-8 sm:px-6 sm:pt-10">
         <div className="animate-pageEnter">
-          {/* Compact Top Action Bar */}
+
           <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
             <div>
               <h1 className="text-[24px] font-medium tracking-[-0.025em] text-ink sm:text-[28px]">
@@ -886,7 +886,6 @@ export default function Admin() {
             </div>
           )}
 
-          {/* Minimal 4-Cell Metrics Strip */}
           <div className="panel mb-6 grid grid-cols-2 divide-y divide-line overflow-hidden sm:grid-cols-4 sm:divide-x sm:divide-y-0">
             <button
               type="button"
@@ -970,7 +969,6 @@ export default function Admin() {
             </button>
           </div>
 
-          {/* Primary Switcher */}
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
             <div className="inline-flex items-center rounded-full border border-line bg-panel p-1">
               <button
@@ -1027,7 +1025,6 @@ export default function Admin() {
             </div>
           </div>
 
-          {/* Directory / Queue Panel */}
           <section className="panel min-w-0 overflow-hidden">
             <div className="flex flex-col gap-3 border-b border-line px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
               <div className="no-scrollbar flex items-center gap-4 overflow-x-auto">

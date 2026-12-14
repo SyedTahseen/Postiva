@@ -4,7 +4,6 @@ import os
 import pytest
 
 
-# ---------- health & headers ----------
 def test_healthz(client):
     r = client.get("/healthz")
     assert r.status_code == 200
@@ -29,7 +28,6 @@ def test_wrong_method_is_json_405(client):
     assert r.status_code == 405 and r.get_json()["error"]
 
 
-# ---------- SPA serving ----------
 @pytest.fixture()
 def dist(m, tmp_path, monkeypatch):
     (tmp_path / "assets").mkdir()
@@ -70,7 +68,6 @@ def test_spa_path_traversal_blocked(client, dist):
         assert r.data != b"x"
 
 
-# ---------- registration / login ----------
 def test_register_creates_pending_user(client):
     r = client.post("/api/register", json={"username": "Bob", "password": "longenough1"})
     assert r.status_code == 200
@@ -133,7 +130,6 @@ def test_successful_logins_do_not_consume_the_budget(client, make_user):
         assert client.post("/api/login", json={"username": name, "password": pw}).status_code == 200
 
 
-# ---------- CSRF / origin guard, body limits ----------
 def test_cross_site_write_is_blocked(client, make_user):
     name, pw = make_user()
     r = client.post("/api/login", json={"username": name, "password": pw}, headers={"Origin": "https://evil.example"})
@@ -156,7 +152,6 @@ def test_oversized_json_is_rejected(client):
     assert r.get_json()["error"]
 
 
-# ---------- authorisation ----------
 def test_posts_require_login_and_approval(client, make_user, login):
     assert client.get("/api/posts").status_code == 401
     name, pw = make_user("pend", status="pending")
@@ -213,7 +208,6 @@ def test_admin_password_policy(client, make_user):
     assert r.status_code == 201
 
 
-# ---------- post creation validation ----------
 def _video():
     return (io.BytesIO(b"\x00\x00\x00\x18ftypmp42" + b"0" * 64), "clip.mp4")
 
@@ -258,7 +252,6 @@ def test_new_post_rejects_non_video_and_bad_date(client, m, make_user, login):
     assert r.status_code == 400 and "date" in r.get_json()["error"]
 
 
-# ---------- thumbnails ----------
 class _FS:
     def __init__(self, name, data):
         self.filename, self._d = name, io.BytesIO(data)
@@ -282,7 +275,6 @@ def test_thumbnail_magic_bytes(m):
         m.save_thumbnail_file(_FS("a.gif", b"GIF89a"))
 
 
-# ---------- secret redaction ----------
 def test_redact_strips_tokens(m):
     msg = ("HTTPSConnectionPool(host='graph.facebook.com'): Max retries exceeded with url: "
            "/v21.0/me/accounts?fields=id&access_token=EAABsbCS1iHgBO&limit=100")
@@ -293,7 +285,6 @@ def test_redact_strips_tokens(m):
     assert m.redact("Google OAuth sign-in failed") == "Google OAuth sign-in failed"
 
 
-# ---------- publishing ----------
 def test_failed_upload_error_is_redacted_and_post_marked_failed(m, make_user):
     name, _ = make_user()
     u = m.users.find_one({"username": name})
@@ -315,7 +306,7 @@ def test_failed_upload_error_is_redacted_and_post_marked_failed(m, make_user):
     saved = m.posts.find_one({"_id": pid})
     assert saved["status"] == "failed"
     assert "SUPERSECRETTOKEN123" not in str(saved["results"])
-    assert os.path.exists(os.path.join(m.UPLOADS, fname))  # file kept so the user can retry
+    assert os.path.exists(os.path.join(m.UPLOADS, fname))
 
 
 def test_successful_upload_marks_done_and_removes_file(m, make_user):
@@ -366,7 +357,6 @@ def test_stale_posting_posts_are_requeued(m):
     assert states == {"t": "scheduled", "alive": "posting"}
 
 
-# ---------- operations ----------
 def test_healthz_reports_database_outage(client, m, monkeypatch):
     def down(_):
         raise RuntimeError("db down")
@@ -398,7 +388,6 @@ def test_unexpected_errors_return_json_500_without_details(client, m, make_user,
     assert "division" not in r.get_data(as_text=True)
 
 
-# ---------- title is required and never taken from the description ----------
 def _tiktok_user(client, m, make_user, login):
     name, pw = make_user()
     m.users.update_one({"username": name}, {"$set": {"tiktok_token": {"access_token": "x"}}})
@@ -425,6 +414,6 @@ def test_editing_cannot_blank_the_title(client, m, make_user, login):
     assert r.status_code == 200 and r.get_json()["title"] == "Keep me"
 
 
-def test_caption_is_title_then_description(m):
-    assert m.post_caption({"title": "T", "description": "D"}) == "T\n\nD"
+def test_caption_is_title_only(m):
+    assert m.post_caption({"title": "T", "description": "D"}) == "T"
     assert m.post_caption({"title": "T", "description": ""}) == "T"

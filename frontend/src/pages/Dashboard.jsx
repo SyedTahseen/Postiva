@@ -332,7 +332,6 @@ export default function Dashboard() {
         </div>
       )}
 
-      {/* Unified Hairline Metrics Strip */}
       <div className="panel mb-6 grid grid-cols-2 divide-y divide-line overflow-hidden sm:grid-cols-4 sm:divide-x sm:divide-y-0">
         <button
           type="button"
@@ -397,9 +396,8 @@ export default function Dashboard() {
         </div>
       </div>
 
-      {/* Main Split Workspace */}
       <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[1.75fr_1fr]">
-        {/* Queue Table Panel */}
+
         <section className="panel min-w-0 overflow-hidden">
           <div className="flex flex-col gap-3 border-b border-line px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
             <div className="no-scrollbar flex items-center gap-4 overflow-x-auto">
@@ -477,9 +475,8 @@ export default function Dashboard() {
           </div>
         </section>
 
-        {/* Right Compact Panels */}
         <div className="grid min-w-0 gap-6">
-          {/* Channels with real info */}
+
           <section className="panel min-w-0 overflow-hidden">
             <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
               <h2 className="text-[13px] font-medium text-ink">Channels</h2>
@@ -489,7 +486,7 @@ export default function Dashboard() {
             </div>
 
             <div className="divide-y divide-line">
-              {/* YouTube Row */}
+
               <div className="flex items-center gap-3 px-5 py-3.5">
                 {user.youtube && (user.yt_channels?.length || 0) <= 1 && yt?.avatar ? (
                   <img
@@ -540,7 +537,6 @@ export default function Dashboard() {
                 )}
               </div>
 
-              {/* Facebook Row */}
               <div className="flex items-center gap-3 px-5 py-3.5">
                 {user.facebook && (user.fb_pages?.length || 0) <= 1 && fb?.avatar ? (
                   <img
@@ -591,7 +587,6 @@ export default function Dashboard() {
                 )}
               </div>
 
-              {/* Instagram Row */}
               <div className="flex items-center gap-3 px-5 py-3.5">
                 {user.instagram && igAccounts.length <= 1 && ig?.avatar ? (
                   <img
@@ -644,7 +639,6 @@ export default function Dashboard() {
                 )}
               </div>
 
-              {/* TikTok Row */}
               <div className="flex items-center gap-3 px-5 py-3.5">
                 {user.tiktok && tt?.avatar ? (
                   <img
@@ -682,7 +676,6 @@ export default function Dashboard() {
                 )}
               </div>
 
-              {/* Google Drive Row */}
               <div className="flex items-center gap-3 px-5 py-3.5">
                 {user.drive && user.drive_account?.avatar ? (
                   <img
@@ -715,7 +708,6 @@ export default function Dashboard() {
             </div>
           </section>
 
-          {/* Weekly Cadence */}
           <section className="panel min-w-0 p-5">
             <div className="flex items-center justify-between gap-2">
               <div>

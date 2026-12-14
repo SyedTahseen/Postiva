@@ -28,7 +28,7 @@ logging.basicConfig(
 )
 log = logging.getLogger("postiva")
 BASE = (E("BASE_URL") or "http://localhost:5000").strip().rstrip("/")
-if BASE.startswith("http://"):  # allow OAuth on localhost
+if BASE.startswith("http://"):
     os.environ["OAUTHLIB_INSECURE_TRANSPORT"] = "1"
 os.environ["OAUTHLIB_RELAX_TOKEN_SCOPE"] = "1"
 
@@ -37,13 +37,13 @@ UPLOADS = os.path.join(DATA_DIR, "uploads")
 THUMBS = os.path.join(DATA_DIR, "thumbnails")
 os.makedirs(UPLOADS, exist_ok=True)
 os.makedirs(THUMBS, exist_ok=True)
-MAX_VIDEO_BYTES = 4 * 1024 ** 3  # 4 GB
-MAX_THUMB_BYTES = 2 * 1024 * 1024  # 2 MB (YouTube custom thumbnail limit)
-MAX_JSON_BYTES = 1024 * 1024  # JSON request bodies are tiny; refuse anything bigger than 1 MB
-MAX_DESCRIPTION_CHARS = 5000  # YouTube's description limit
+MAX_VIDEO_BYTES = 4 * 1024 ** 3
+MAX_THUMB_BYTES = 2 * 1024 * 1024
+MAX_JSON_BYTES = 1024 * 1024
+MAX_DESCRIPTION_CHARS = 5000
 MIN_PASSWORD_LEN = 8
 MAX_PASSWORD_LEN = 128
-MIN_FREE_DISK_BYTES = 512 * 1024 ** 2  # keep this much free after an upload lands on disk
+MIN_FREE_DISK_BYTES = 512 * 1024 ** 2
 VIDEO_EXT = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v"}
 THUMB_EXT = {".jpg", ".jpeg", ".png", ".webp"}
 THUMB_MIME = {
@@ -90,7 +90,7 @@ _INSECURE_KEYS = {"", "dev-only-change-me", "change-me", "secret"}
 _secret = (E("SECRET_KEY") or "").strip()
 if _secret in _INSECURE_KEYS or len(_secret) < 16:
     if BASE.startswith("http://localhost") or BASE.startswith("http://127.0.0.1"):
-        # Local development only: random per-process key (sessions reset on restart).
+
         _secret = secrets.token_hex(32)
         logging.getLogger(__name__).warning("SECRET_KEY missing/weak: using a temporary random key (dev only).")
     else:
@@ -105,14 +105,13 @@ IS_HTTPS = BASE.startswith("https://")
 BASE_ORIGIN = "{0.scheme}://{0.netloc}".format(urlsplit(BASE))
 IS_LOCAL = urlsplit(BASE).hostname in ("localhost", "127.0.0.1", "::1")
 ALLOW_REGISTRATION = (E("ALLOW_REGISTRATION", "true") or "true").strip().lower() not in ("false", "0", "no", "off")
-# Number of reverse proxies in front of the app (Koyeb, nginx, Cloudflare...). Needed so the client IP
-# (rate limiting) and scheme are read from X-Forwarded-* instead of the proxy's own address.
+
+
 TRUSTED_PROXIES = int(E("TRUSTED_PROXIES") or (1 if IS_HTTPS else 0))
 if TRUSTED_PROXIES > 0:
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=TRUSTED_PROXIES, x_proto=TRUSTED_PROXIES)
 
 
-# ---------- secrets never reach logs, the database or the UI ----------
 _SECRET_RE = re.compile(
     r"(?<![A-Za-z_])(access_token|client_secret|refresh_token|fb_exchange_token|code_verifier|code|key)=[^&\s'\"]+"
     r"|\b(Bearer|OAuth)\s+[A-Za-z0-9._~+/-]{20,}=*",
@@ -130,7 +129,6 @@ def safe_err(exc, limit=300):
     return redact(exc)[:limit]
 
 
-# ---------- tiny in-memory rate limiter (the app runs a single gunicorn worker) ----------
 class RateLimiter:
     def __init__(self):
         self._hits, self._lock = {}, threading.Lock()
@@ -155,7 +153,7 @@ class RateLimiter:
         with self._lock:
             self._live(key, window, now)
             self._hits.setdefault(key, []).append(now)
-            if len(self._hits) > 20000:  # bound memory under a flood of distinct IPs
+            if len(self._hits) > 20000:
                 for k in list(self._hits):
                     self._live(k, window, now)
 
@@ -171,11 +169,11 @@ RATELIMIT_ENABLED = (E("RATELIMIT_ENABLED", "true") or "true").strip().lower() n
 def client_ip():
     return request.remote_addr or "unknown"
 
-# ---------- MongoDB ----------
+
 if not E("MONGODB_URI"):
     raise SystemExit("Set the MONGODB_URI environment variable.")
 mongo = MongoClient(E("MONGODB_URI"), serverSelectionTimeoutMS=10000)
-mdb = mongo[E("MONGODB_DB") or "reelclock"]  # "reelclock" is the legacy default database name
+mdb = mongo[E("MONGODB_DB") or "reelclock"]
 users, posts = mdb.users, mdb.posts
 try:
     users.create_index("username", unique=True)
@@ -206,7 +204,7 @@ def scopes_from_token_json(tok):
 def ensure_user_migration():
     """Migrate legacy users created before approval gating and decouple legacy Drive tokens."""
     users.update_many({"status": {"$exists": False}}, {"$set": {"status": "approved"}})
-    # Decouple legacy Google Drive tokens that were previously stored inside YouTube channels
+
     for u in users.find({"drive_token": {"$in": [None, ""]}, "drive_disconnected": {"$ne": True}}):
         tok = None
         for ch in (u.get("yt_channels") or []):
@@ -891,16 +889,13 @@ def pop_oauth_state(session_key, received):
     return hmac.compare_digest(str(expected), str(received))
 
 
-# ---------- accounts & auth guards ----------
 def err(msg, code=400):
     return jsonify(error=msg), code
 
 
 def post_caption(p, limit=2200):
-    """Caption for platforms without a separate title (Instagram, TikTok): title, blank line, description."""
-    title = (p.get("title") or "").strip()
-    desc = (p.get("description") or "").strip()
-    return (f"{title}\n\n{desc}" if desc else title)[:limit]
+    """Post text for Facebook, Instagram and TikTok, which have no separate description: just the title."""
+    return (p.get("title") or "").strip()[:limit]
 
 
 def too_many(retry_after):
@@ -920,14 +915,14 @@ def _origin_allowed(origin):
     origin = origin.rstrip("/")
     if origin in (BASE_ORIGIN, request.host_url.rstrip("/")):
         return True
-    # `npm run dev` serves the UI from :5173 and proxies to Flask: only trust that on localhost.
+
     return IS_LOCAL and urlsplit(origin).hostname in ("localhost", "127.0.0.1", "::1")
 
 
 @app.before_request
 def guard_request():
     if request.method not in _SAFE_METHODS:
-        # CSRF defence in depth on top of SameSite=Lax: browsers always send Origin on cross-site writes.
+
         origin = request.headers.get("Origin")
         if origin and origin != "null" and not _origin_allowed(origin):
             return err("Cross-site request blocked.", 403)
@@ -935,7 +930,7 @@ def guard_request():
             return err("Cross-site request blocked.", 403)
         if request.mimetype == "application/json":
             try:
-                request.max_content_length = MAX_JSON_BYTES  # Flask/Werkzeug >= 3.1
+                request.max_content_length = MAX_JSON_BYTES
             except AttributeError:
                 pass
         if request.path in ("/api/posts",) or request.path.startswith("/api/posts/"):
@@ -961,7 +956,7 @@ def add_security_headers(resp):
     if CSP and CSP.lower() != "off" and resp.mimetype == "text/html":
         h.setdefault("Content-Security-Policy", CSP)
     if request.path.startswith("/api/"):
-        h["Cache-Control"] = "no-store"  # account data must never sit in a shared/browser cache
+        h["Cache-Control"] = "no-store"
     return resp
 
 
@@ -1330,13 +1325,13 @@ def api_login():
             return too_many(wait)
     u = users.find_one({"username": str(d.get("username", "")).strip().lower()})
     pw = str(d.get("password", ""))[:MAX_PASSWORD_LEN * 4]
-    # Always run one hash check so response time does not reveal whether the username exists.
+
     ok = check_password_hash(u["pw"] if u and u.get("pw") else _DUMMY_HASH, pw) and bool(u)
     if ok:
         now = now_utc()
         users.update_one({"_id": u["_id"]}, {"$set": {"last_login_at": now}})
         u["last_login_at"] = now
-        session.pop("uid", None)  # fresh session id on privilege change
+        session.pop("uid", None)
         session.permanent = True
         session["uid"] = str(u["_id"])
         return jsonify(user_json(u))
@@ -1406,7 +1401,6 @@ def api_logout():
     return jsonify(ok=True)
 
 
-# ---------- User Posts ----------
 @app.get("/api/posts")
 @approved_required
 def api_posts():
@@ -1818,7 +1812,6 @@ def api_retry_post(pid):
     return jsonify(ok=True)
 
 
-# ---------- Admin Auth & Panel API ----------
 @app.get("/api/admin/me")
 def api_admin_me():
     configured = bool(ADMIN_USERNAME and ADMIN_PASSWORD)
@@ -1886,7 +1879,7 @@ def api_admin_overview():
         uj["post_counts"] = counts_by_uid.get(uid, {"total": 0, "scheduled": 0, "done": 0, "failed": 0})
         users_out.append(uj)
 
-    # Sort pending users to the top for quick approval
+
     status_order = {"pending": 0, "approved": 1, "suspended": 2}
     users_out.sort(key=lambda x: status_order.get(x["status"], 3))
 
@@ -2096,7 +2089,6 @@ def api_admin_retry_post(pid):
     return jsonify(ok=True)
 
 
-# ---------- Google Drive Browser ----------
 @app.get("/api/drive/files")
 @approved_required
 def api_drive_files():
@@ -2142,7 +2134,6 @@ def api_drive_files():
         return err(f"Could not list Google Drive videos: {safe_err(e, 200)}", 502)
 
 
-# ---------- Google (YouTube & Google Drive — independent OAuth flows) ----------
 def gflow(scopes=None):
     cfg = {"web": {"client_id": E("GOOGLE_CLIENT_ID"), "client_secret": E("GOOGLE_CLIENT_SECRET"),
                    "auth_uri": "https://accounts.google.com/o/oauth2/auth",
@@ -2220,7 +2211,7 @@ def google_callback():
         )
         return redirect("/accounts?connected=Google+Drive")
 
-    # YouTube channel connection — never overwrites or replaces Google Drive
+
     ch = fetch_youtube_channel(creds) or {
         "id": "yt_" + uuid.uuid4().hex[:8],
         "title": "YouTube Channel",
@@ -2235,7 +2226,7 @@ def google_callback():
 
     u = users.find_one({"_id": uid}) or {}
     updates = {}
-    # Preserve any legacy Drive token from prior YouTube connection before modifying yt_channels
+
     if not u.get("drive_token") and not u.get("drive_disconnected"):
         legacy_drive = find_legacy_drive_token(u)
         if legacy_drive:
@@ -2276,7 +2267,7 @@ def upload_youtube(u, p, channel_id=None):
                             chunksize=8 * 1024 * 1024, resumable=True)
     req, resp = yt.videos().insert(part="snippet,status", body=body, media_body=media), None
     while resp is None:
-        _, resp = req.next_chunk(num_retries=5)  # ride out transient 5xx/network blips on long uploads
+        _, resp = req.next_chunk(num_retries=5)
     video_id = resp["id"]
     tf = p.get("thumbnail_filename")
     if tf:
@@ -2294,7 +2285,6 @@ def upload_youtube(u, p, channel_id=None):
     return "https://youtu.be/" + video_id
 
 
-# ---------- Facebook Page ----------
 @app.route("/connect/facebook")
 @page_approved_required
 def connect_facebook():
@@ -2319,7 +2309,7 @@ def facebook_callback():
     if not r.get("access_token"):
         msg = (r.get("error") or {}).get("message") or "Facebook authorization failed"
         return redirect(f"/accounts?error={requests.utils.quote(msg)}")
-    r2 = requests.get(g_url + "/oauth/access_token", params={  # long-lived => non-expiring page token
+    r2 = requests.get(g_url + "/oauth/access_token", params={
         "grant_type": "fb_exchange_token", "client_id": E("FB_APP_ID"),
         "client_secret": E("FB_APP_SECRET"), "fb_exchange_token": r["access_token"]}, timeout=20).json()
     user_token = r2.get("access_token") or r["access_token"]
@@ -2336,7 +2326,7 @@ def facebook_callback():
     return redirect(f"/accounts?connected={requests.utils.quote(msg)}")
 
 
-FB_CHUNK_FALLBACK = 8 * 1024 * 1024  # used only if Meta does not tell us the chunk range
+FB_CHUNK_FALLBACK = 8 * 1024 * 1024
 
 
 def _fb_json(resp):
@@ -2394,7 +2384,7 @@ def upload_facebook(u, p, page_id=None):
 
     finish_data = {
         "upload_phase": "finish", "upload_session_id": session_id, "access_token": token,
-        "title": p["title"], "description": p.get("description", ""),
+        "title": p["title"], "description": post_caption(p, 5000),
     }
     tf = p.get("thumbnail_filename")
     thumb_path = os.path.join(THUMBS, tf) if tf else None
@@ -2416,7 +2406,6 @@ def upload_facebook(u, p, page_id=None):
     return "https://facebook.com/" + str(video_id)
 
 
-# ---------- Instagram Reels (Meta Graph API) ----------
 @app.route("/connect/instagram")
 @page_approved_required
 def connect_instagram():
@@ -2499,7 +2488,7 @@ def upload_instagram(u, p, ig_id=None):
     acct = get_ig_account_entry(u, ig_id=ig_id, strict=bool(ig_id))
     if not acct:
         raise RuntimeError("Selected Instagram account is no longer connected.")
-    # Prefer the Page access token (non-expiring) over the 60-day user token.
+
     token = acct.get("access_token") or u.get("ig_user_token")
     if not token:
         raise RuntimeError("Instagram token is missing. Please reconnect Instagram.")
@@ -2514,7 +2503,7 @@ def upload_instagram(u, p, ig_id=None):
 
     g_url = f"https://graph.facebook.com/{FB_API}"
 
-    # Step 1: Create a resumable Reels media container (with custom cover_url when available over HTTPS)
+
     init_data = {
         "media_type": "REELS",
         "upload_type": "resumable",
@@ -2536,7 +2525,7 @@ def upload_instagram(u, p, ig_id=None):
         raise RuntimeError(f"Instagram container init failed: {msg}")
     upload_uri = init_resp.get("uri") or f"https://rupload.facebook.com/ig-api-upload/{FB_API}/{container_id}"
 
-    # Step 2: Upload the local video binary to Meta's rupload endpoint
+
     with open(path, "rb") as fh:
         up_res = requests.post(
             upload_uri,
@@ -2560,7 +2549,7 @@ def upload_instagram(u, p, ig_id=None):
     except ValueError:
         pass
 
-    # Step 3: Poll container processing status until FINISHED
+
     status_code = None
     for _ in range(45):
         st = requests.get(
@@ -2580,7 +2569,7 @@ def upload_instagram(u, p, ig_id=None):
     if status_code not in ("FINISHED", "PUBLISHED"):
         raise RuntimeError("Instagram took too long to process the video. Please retry.")
 
-    # Step 4: Publish the processed Reels container
+
     pub = requests.post(
         f"{g_url}/{acct['id']}/media_publish",
         data={"creation_id": container_id, "access_token": token},
@@ -2591,7 +2580,7 @@ def upload_instagram(u, p, ig_id=None):
         msg = (pub.get("error") or {}).get("message") or str(pub)
         raise RuntimeError(f"Instagram publish failed: {msg}")
 
-    # Step 5: Fetch live permalink
+
     try:
         perm = requests.get(
             f"{g_url}/{media_id}",
@@ -2607,7 +2596,6 @@ def upload_instagram(u, p, ig_id=None):
     return f"https://www.instagram.com/{username}/" if username else "https://www.instagram.com/"
 
 
-# ---------- TikTok ----------
 @app.route("/connect/tiktok")
 @page_approved_required
 def connect_tiktok():
@@ -2688,8 +2676,7 @@ def upload_tiktok(u, p):
     ext = os.path.splitext(p["filename"])[1].lower()
     mime = EXT_TO_MIME.get(ext, "video/mp4")
 
-    # TikTok FILE_UPLOAD chunk rules: <= 64 MB in 1 chunk; > 64 MB split into 10 MB chunks
-    # with total_chunk_count = floor(size / chunk_size) and final chunk absorbing remainder (< 20 MB).
+
     if file_size <= 64 * 1024 * 1024:
         chunk_size = file_size
         total_chunks = 1
@@ -2783,7 +2770,7 @@ def upload_tiktok(u, p):
             if put_res.status_code not in (200, 201, 206):
                 raise RuntimeError(f"TikTok upload chunk failed ({put_res.status_code}): {put_res.text[:200]}")
 
-    # Poll asynchronous publish status
+
     post_id = None
     for _ in range(30):
         st_resp = requests.post(
@@ -2832,7 +2819,7 @@ def disconnect(platform):
     if platform not in fields:
         return err("Unknown platform.", 404)
     to_set = dict(fields[platform])
-    # Disconnecting YouTube should never accidentally wipe an unmigrated legacy Drive token
+
     if platform == "youtube" and not u.get("drive_token") and not u.get("drive_disconnected"):
         legacy_drive = find_legacy_drive_token(u)
         if legacy_drive:
@@ -2842,7 +2829,6 @@ def disconnect(platform):
     return jsonify(user_json(users.find_one({"_id": uid})))
 
 
-# ---------- scheduler ----------
 def build_upload_jobs(p):
     """Expand a scheduled post into per-channel / per-Page / per-account upload jobs."""
     jobs = []
@@ -2897,7 +2883,7 @@ def build_upload_jobs(p):
 
 PUBLISH_WORKERS = max(1, int(E("PUBLISH_WORKERS") or 3))
 HEARTBEAT_SECONDS = 30
-STALE_AFTER_SECONDS = 180  # a "posting" post with no heartbeat this long is considered abandoned
+STALE_AFTER_SECONDS = 180
 _publish_pool = ThreadPoolExecutor(max_workers=PUBLISH_WORKERS, thread_name_prefix="publish")
 _publish_slots = threading.BoundedSemaphore(PUBLISH_WORKERS)
 
@@ -2996,7 +2982,7 @@ def process_post(p):
             except Exception as e:
                 log.warning("Upload to %s failed for post %s: %s", key, p.get("_id"), safe_err(e, 500))
                 res[key] = {"ok": False, "error": safe_err(e), "platform": job["platform"], "label": job["label"]}
-            _save_job_result(p["_id"], key, res[key])  # persist per destination
+            _save_job_result(p["_id"], key, res[key])
         done = all(
             res.get(j["key"], {}).get("ok") or (j["legacy_key"] and res.get(j["legacy_key"], {}).get("ok"))
             for j in jobs
@@ -3021,7 +3007,7 @@ def _publish_worker(p):
             process_post(p)
     except Exception:
         app.logger.exception("Publishing post %s crashed", p.get("_id"))
-        try:  # never leave a post stuck in "posting"
+        try:
             posts.update_one({"_id": p["_id"], "status": "posting"}, {"$set": {"status": "failed"}})
         except Exception:
             pass
@@ -3046,7 +3032,6 @@ def run_due():
         _publish_pool.submit(_publish_worker, p)
 
 
-# Clean up any leftover temporary Drive downloads from an unexpected server restart
 for _fname in os.listdir(UPLOADS):
     if _fname.startswith("tmp_drive_"):
         try:
@@ -3054,13 +3039,13 @@ for _fname in os.listdir(UPLOADS):
         except OSError:
             pass
 
-recover_stale_posts()  # only abandoned posts: in-flight posts of another instance keep their heartbeat
+recover_stale_posts()
 sched = BackgroundScheduler(daemon=True)
 sched.add_job(run_due, "interval", seconds=15, max_instances=1, coalesce=True)
 sched.start()
 atexit.register(lambda: sched.shutdown(wait=False))
 
-# ---------- serve the React app ----------
+
 DIST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "frontend", "dist")
 
 
@@ -3070,20 +3055,20 @@ def spa(path):
     if path.startswith("api/"):
         return err("Not found.", 404)
     if path:
-        full = safe_join(DIST, path)  # refuses ../ traversal
+        full = safe_join(DIST, path)
         if full and os.path.isfile(full):
-            # Vite fingerprints everything under /assets, so it can be cached forever.
+
             age = 31536000 if path.startswith("assets/") else 86400
             resp = send_from_directory(DIST, path, max_age=age)
             if path.startswith("assets/"):
                 resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
             return resp
         if path.startswith("assets/") or os.path.splitext(path)[1]:
-            return err("Not found.", 404)  # a missing file must not be answered with index.html
+            return err("Not found.", 404)
     if not os.path.isfile(os.path.join(DIST, "index.html")):
         return "Frontend not built. Run: cd frontend && npm ci && npm run build", 503
     resp = send_from_directory(DIST, "index.html", max_age=0)
-    resp.headers["Cache-Control"] = "no-cache"  # always revalidate so deploys take effect immediately
+    resp.headers["Cache-Control"] = "no-cache"
     return resp
 
 

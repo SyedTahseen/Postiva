@@ -1,5 +1,5 @@
 const REQUEST_TIMEOUT_MS = 30000;
-// Calls where a 401 is an expected answer (bad credentials, "am I signed in?") rather than an expired session.
+
 const AUTH_PROBES = ["/api/login", "/api/register", "/api/me", "/api/admin/"];
 
 const STATUS_MESSAGES = {
@@ -57,7 +57,7 @@ const send = (method, body) => ({
 export const api = {
   publicInfo: () => req("/api/public/info"),
   me: () => req("/api/me"),
-  // Talks to YouTube/Meta/TikTok/Drive in turn, so it is allowed to take longer than other calls.
+
   refreshAccounts: () => req("/api/accounts/refresh", { method: "POST", timeout: 120000 }),
   removeYoutubeChannel: (channel_id) => req(`/api/accounts/youtube/${encodeURIComponent(channel_id)}`, { method: "DELETE" }),
   login: (b) => req("/api/login", send("POST", b)),
@@ -116,7 +116,6 @@ function sendForm(method, url, form, onProgress) {
   });
 }
 
-// XMLHttpRequest (not fetch) so we can show upload progress
 export function createPost(form, onProgress) {
   return sendForm("POST", "/api/posts", form, onProgress);
 }

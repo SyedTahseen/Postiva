@@ -8,7 +8,7 @@ import DrivePicker from "../components/DrivePicker.jsx";
 
 const p2 = (n) => String(n).padStart(2, "0");
 const ALLOWED_EXT = [".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v"];
-const MAX_VIDEO_BYTES = 4 * 1024 ** 3; // keep in sync with MAX_VIDEO_BYTES in app.py
+const MAX_VIDEO_BYTES = 4 * 1024 ** 3;
 const ALLOWED_THUMB_EXT = [".jpg", ".jpeg", ".png", ".webp"];
 const MAX_THUMB_BYTES = 2 * 1024 * 1024;
 
@@ -85,7 +85,7 @@ export default function NewVideo() {
     date: initialDate.date,
     time: initialDate.time,
   });
-  const [sourceMode, setSourceMode] = useState("upload"); // "upload" | "drive"
+  const [sourceMode, setSourceMode] = useState("upload");
   const [file, setFile] = useState(null);
   const [driveFile, setDriveFile] = useState(null);
   const [previewUrl, setPreviewUrl] = useState(null);
@@ -168,7 +168,6 @@ export default function NewVideo() {
   const valid = !Number.isNaN(when.getTime());
   const busy = pct !== null || importingDrive;
 
-  // Closing the tab mid-upload silently loses the video, so ask the browser to confirm.
   useEffect(() => {
     if (!busy) return;
     const warn = (e) => {
@@ -334,7 +333,7 @@ export default function NewVideo() {
 
   return (
     <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-12 lg:gap-12">
-      {/* Left Header */}
+
       <div className="order-1 min-w-0 lg:col-span-5 lg:col-start-1 lg:row-start-1">
         <PageHead
           eyebrow="New video"
@@ -343,7 +342,6 @@ export default function NewVideo() {
         />
       </div>
 
-      {/* Left Preview & Summary */}
       <div className="order-3 min-w-0 space-y-4 lg:col-span-5 lg:col-start-1 lg:row-start-2">
         <section className="panel p-5">
           <div className="mb-3 flex items-center justify-between gap-2">
@@ -495,14 +493,13 @@ export default function NewVideo() {
         </section>
       </div>
 
-      {/* Right Column: Pipe-style Floating White Form over Blue Stage */}
       <div className="order-2 min-w-0 lg:col-span-7 lg:col-start-6 lg:row-span-2 lg:row-start-1">
         <div className="blue-stage">
           <form
             onSubmit={submit}
             className="light-card relative z-10 mx-auto w-full rounded-2xl bg-white p-5 shadow-[0_24px_60px_-15px_rgba(0,0,0,0.45)] sm:p-7 md:p-8"
           >
-            {/* Video Source Toggle */}
+
             <div>
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <span className="lbl mb-0">Video source*</span>
@@ -611,7 +608,6 @@ export default function NewVideo() {
               )}
             </div>
 
-            {/* Custom Thumbnail (Optional) */}
             <div className="mt-5">
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <span className="lbl mb-0">Custom thumbnail (optional)</span>
@@ -709,7 +705,6 @@ export default function NewVideo() {
               )}
             </div>
 
-            {/* Title & Description */}
             <div className="mt-5 space-y-4">
               <div>
                 <div className="mb-1.5 flex items-center justify-between">
@@ -747,7 +742,6 @@ export default function NewVideo() {
               </div>
             </div>
 
-            {/* Destinations */}
             <div className="mt-5">
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <span className="lbl mb-0">
@@ -761,7 +755,7 @@ export default function NewVideo() {
               </div>
 
               <div className="space-y-3">
-                {/* Multi-channel YouTube selector */}
+
                 {ytChannels.length > 1 && (
                   <div className="rounded-lg border border-[#d7dbe3] bg-[#f8f9fb] p-3">
                     <div className="mb-2 flex items-center justify-between gap-2">
@@ -837,7 +831,6 @@ export default function NewVideo() {
                   </div>
                 )}
 
-                {/* Multi-Page Facebook selector */}
                 {fbPages.length > 1 && (
                   <div className="rounded-lg border border-[#d7dbe3] bg-[#f8f9fb] p-3">
                     <div className="mb-2 flex items-center justify-between gap-2">
@@ -913,7 +906,6 @@ export default function NewVideo() {
                   </div>
                 )}
 
-                {/* Multi-account Instagram selector */}
                 {igAccounts.length > 1 && (
                   <div className="rounded-lg border border-[#d7dbe3] bg-[#f8f9fb] p-3">
                     <div className="mb-2 flex items-center justify-between gap-2">
@@ -993,7 +985,6 @@ export default function NewVideo() {
                   </div>
                 )}
 
-                {/* Single-item / unconnected platform toggles */}
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                   {ytChannels.length <= 1 && (
                     <PlatformToggle
@@ -1097,7 +1088,6 @@ export default function NewVideo() {
               )}
             </div>
 
-            {/* Date & Time */}
             <div className="mt-5">
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <span className="lbl mb-0">Schedule*</span>

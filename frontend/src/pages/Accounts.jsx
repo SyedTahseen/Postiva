@@ -33,7 +33,6 @@ export default function Accounts() {
   const connectedMsg = params.get("connected");
   const errorMsg = params.get("error");
 
-  // Auto-fetch channel & Drive details once if connected but not yet cached
   useEffect(() => {
     if (autoRefreshed.current) return;
     const needsYt = user.youtube && user.yt_read && !user.yt_channel;
@@ -165,7 +164,6 @@ export default function Accounts() {
         </div>
       )}
 
-      {/* Postiva Account Summary Strip */}
       <section className="panel mb-6 grid grid-cols-2 divide-y divide-line overflow-hidden sm:grid-cols-4 sm:divide-x sm:divide-y-0">
         <div className="min-w-0 p-4 sm:p-5">
           <div className="text-xs text-mute">Account</div>
@@ -198,9 +196,8 @@ export default function Accounts() {
         </div>
       </section>
 
-      {/* Channel Panels */}
       <div className="space-y-5">
-        {/* YouTube */}
+
         <section className="panel overflow-hidden">
           <div className="flex flex-col justify-between gap-4 px-5 py-5 sm:flex-row sm:items-center sm:px-6">
             <div className="flex min-w-0 items-center gap-4">
@@ -289,7 +286,7 @@ export default function Accounts() {
           </div>
 
           {user.youtube && ytChannels.length === 1 && (
-            <div className="grid grid-cols-2 divide-y divide-line border-t border-line bg-bg/40 sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+            <div className="grid grid-cols-2 divide-x divide-line border-t border-line bg-bg/40">
               <div className="px-5 py-3.5">
                 <div className="text-[11px] text-mute">Subscribers</div>
                 <div className="mt-1 font-mono text-sm font-medium text-ink" title={fmtExact(yt?.subscribers)}>
@@ -378,7 +375,6 @@ export default function Accounts() {
           )}
         </section>
 
-        {/* Facebook Pages */}
         <section className="panel overflow-hidden">
           <div className="flex flex-col justify-between gap-4 px-5 py-5 sm:flex-row sm:items-center sm:px-6">
             <div className="flex min-w-0 items-center gap-4">
@@ -462,7 +458,7 @@ export default function Accounts() {
           </div>
 
           {user.facebook && fbPages.length === 1 && (
-            <div className="grid grid-cols-2 divide-y divide-line border-t border-line bg-bg/40 sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+            <div className="grid grid-cols-2 divide-x divide-line border-t border-line bg-bg/40">
               <div className="px-5 py-3.5">
                 <div className="text-[11px] text-mute">Followers</div>
                 <div className="mt-1 font-mono text-sm font-medium text-ink" title={fmtExact(fb?.followers)}>
@@ -534,7 +530,6 @@ export default function Accounts() {
           )}
         </section>
 
-        {/* Instagram */}
         <section className="panel overflow-hidden">
           <div className="flex flex-col justify-between gap-4 px-5 py-5 sm:flex-row sm:items-center sm:px-6">
             <div className="flex min-w-0 items-center gap-4">
@@ -623,7 +618,7 @@ export default function Accounts() {
           </div>
 
           {user.instagram && igAccounts.length === 1 && (
-            <div className="grid grid-cols-2 divide-y divide-line border-t border-line bg-bg/40 sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+            <div className="grid grid-cols-2 divide-x divide-line border-t border-line bg-bg/40">
               <div className="px-5 py-3.5">
                 <div className="text-[11px] text-mute">Followers</div>
                 <div className="mt-1 font-mono text-sm font-medium text-ink" title={fmtExact(ig?.followers)}>
@@ -698,7 +693,6 @@ export default function Accounts() {
           )}
         </section>
 
-        {/* TikTok */}
         <section className="panel overflow-hidden">
           <div className="flex flex-col justify-between gap-4 px-5 py-5 sm:flex-row sm:items-center sm:px-6">
             <div className="flex min-w-0 items-center gap-4">
@@ -792,7 +786,7 @@ export default function Accounts() {
             </div>
           )}
         </section>
-        {/* Google Drive (Independent Media Source) */}
+
         <div className="pt-2">
           <div className="eyebrow mb-3">Media source</div>
           <section className="panel overflow-hidden">
@@ -858,14 +852,14 @@ export default function Accounts() {
             </div>
 
             {user.drive && (
-              <div className="grid grid-cols-2 divide-y divide-line border-t border-line bg-bg/40 sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+              <div className="grid grid-cols-2 divide-x divide-line border-t border-line bg-bg/40">
                 <div className="px-5 py-3.5">
                   <div className="text-[11px] text-mute">Google account</div>
                   <div className="mt-1 truncate font-mono text-xs text-ink">
                     {driveAcct?.email || driveAcct?.name || "Connected"}
                   </div>
                 </div>
-                <div className="border-l border-line px-5 py-3.5 sm:border-l-0">
+                <div className="px-5 py-3.5">
                   <div className="text-[11px] text-mute">Drive storage</div>
                   <div className="mt-1 font-mono text-sm font-medium text-ink">
                     {driveAcct?.storage_used != null
@@ -874,10 +868,6 @@ export default function Accounts() {
                         : fmtStorage(driveAcct.storage_used)
                       : "—"}
                   </div>
-                </div>
-                <div className="col-span-2 px-5 py-3.5 sm:col-span-1">
-                  <div className="text-[11px] text-mute">Server storage</div>
-                  <div className="mt-1 text-xs font-medium text-ok">Fetched at publish time</div>
                 </div>
               </div>
             )}

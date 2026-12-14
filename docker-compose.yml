@@ -7,7 +7,6 @@ services:
     ports:
       - "8000:8000"
     volumes:
-      # Named volume (not ./data): Docker gives it the container user's ownership, so uploads are writable.
       - postiva-data:/app/data
     stop_grace_period: 60s
 

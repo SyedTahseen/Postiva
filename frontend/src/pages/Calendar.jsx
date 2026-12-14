@@ -130,7 +130,7 @@ export default function Calendar() {
       </PageHead>
 
       <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-[1.65fr_1fr]">
-        {/* Month Grid */}
+
         <div className="min-w-0 overflow-hidden rounded-xl border border-line bg-line">
           <div
             key={`${cur.getFullYear()}-${cur.getMonth()}`}
@@ -180,14 +180,12 @@ export default function Calendar() {
                     {d.getDate()}
                   </span>
 
-                  {/* Mobile dots */}
                   <div className="mt-1.5 flex flex-wrap gap-1 sm:hidden">
                     {dayPosts.slice(0, 4).map((p) => (
                       <span key={p.id} className={`h-1.5 w-1.5 rounded-full ${DOT[p.status]}`} />
                     ))}
                   </div>
 
-                  {/* Tablet/Desktop entries */}
                   <div className="mt-1.5 hidden w-full min-w-0 space-y-1 sm:block">
                     {dayPosts.slice(0, 2).map((p) => (
                       <div
@@ -211,7 +209,6 @@ export default function Calendar() {
           </div>
         </div>
 
-        {/* Selected Day Panel */}
         <section className="panel min-w-0 overflow-hidden xl:sticky xl:top-24">
           <div className="flex items-center justify-between gap-3 border-b border-line px-5 py-4">
             <div className="min-w-0">

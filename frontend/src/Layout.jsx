@@ -27,7 +27,7 @@ export default function Layout() {
 
   return (
     <div className="flex min-h-screen flex-col bg-bg">
-      {/* Top Bar — Pipe-inspired minimal editorial header */}
+
       <header className="sticky top-0 z-30 border-b border-line/80 bg-bg/90 pt-[env(safe-area-inset-top)] backdrop-blur-md">
         <div className="mx-auto flex h-16 max-w-[1140px] items-center justify-between gap-4 px-4 sm:px-6 lg:px-10">
           <div className="flex min-w-0 items-center gap-8 lg:gap-10">
@@ -81,7 +81,6 @@ export default function Layout() {
         </div>
       </header>
 
-      {/* Page Content */}
       <main className="mx-auto w-full max-w-[1140px] flex-1 px-4 pb-10 pt-7 sm:px-6 sm:pt-10 md:pb-14 lg:px-10 lg:pt-12">
         <div key={pathname} className="animate-pageEnter">
           <Suspense fallback={<div className="py-24 text-center text-sm text-mute" role="status">Loading…</div>}>
@@ -90,7 +89,6 @@ export default function Layout() {
         </div>
       </main>
 
-      {/* Quiet Footer (Desktop/Tablet) */}
       <footer className="border-t border-line/70 pb-[calc(4.5rem+env(safe-area-inset-bottom))] md:pb-0">
         <div className="mx-auto flex max-w-[1140px] flex-wrap items-center justify-between gap-4 px-4 py-6 text-xs text-subtle sm:px-6 lg:px-10">
           <div className="hidden items-center gap-2 md:flex">
@@ -120,7 +118,6 @@ export default function Layout() {
         </div>
       </footer>
 
-      {/* Mobile Bottom Tab Bar */}
       <nav
         aria-label="Mobile navigation"
         className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-night/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden"

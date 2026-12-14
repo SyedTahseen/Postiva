@@ -7,7 +7,6 @@ import Auth from "./pages/Auth.jsx";
 import PendingAccess from "./pages/PendingAccess.jsx";
 import { ConfirmDialog, Logo, ToastViewport } from "./ui.jsx";
 
-// Heavy pages load on demand so the sign-in screen and first paint stay small.
 const Dashboard = lazy(() => import("./pages/Dashboard.jsx"));
 const NewVideo = lazy(() => import("./pages/NewVideo.jsx"));
 const Calendar = lazy(() => import("./pages/Calendar.jsx"));
@@ -82,7 +81,7 @@ export default function App() {
       .me()
       .then(setUser)
       .catch((e) => {
-        // 401/403 = not signed in. Anything else (offline, server restarting) must not look like a logout.
+
         if (e.status === 401 || e.status === 403) setUser(null);
         else setBootError(e.message);
       });

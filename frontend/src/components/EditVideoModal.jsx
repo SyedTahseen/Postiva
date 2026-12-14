@@ -69,7 +69,7 @@ export default function EditVideoModal({ post, onClose, onSaved }) {
     setSelectedIgIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   const selectedTotal = selectedYtIds.length + selectedFbIds.length + selectedIgIds.length + (tiktokOn ? 1 : 0);
 
-  const [replaceMode, setReplaceMode] = useState("keep"); // "keep" | "upload" | "drive"
+  const [replaceMode, setReplaceMode] = useState("keep");
   const [file, setFile] = useState(null);
   const [driveFile, setDriveFile] = useState(null);
   const [thumbFile, setThumbFile] = useState(null);
@@ -290,7 +290,6 @@ export default function EditVideoModal({ post, onClose, onSaved }) {
             />
           </div>
 
-          {/* Platforms */}
           <div>
             <span className="lbl">
               Post to*{selectedTotal > 0 ? ` (${selectedTotal} selected)` : ""}
@@ -651,7 +650,6 @@ export default function EditVideoModal({ post, onClose, onSaved }) {
             )}
           </div>
 
-          {/* Date & Time */}
           <div>
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <span className="lbl mb-0">Publish time*</span>
@@ -706,7 +704,6 @@ export default function EditVideoModal({ post, onClose, onSaved }) {
             </div>
           </div>
 
-          {/* Optional Replace Video */}
           <div className="border-t border-line pt-4">
             <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
               <span className="lbl mb-0">Video file</span>
@@ -778,7 +775,6 @@ export default function EditVideoModal({ post, onClose, onSaved }) {
             )}
           </div>
 
-          {/* Custom Thumbnail */}
           <div className="border-t border-line pt-4">
             <div className="mb-2 flex items-center justify-between gap-2">
               <span className="lbl mb-0">Custom thumbnail</span>

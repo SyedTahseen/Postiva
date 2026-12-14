@@ -31,7 +31,7 @@ export default function DrivePicker({ selected, onSelect, disabled = false, ligh
 
   const fetchFiles = useCallback(async (q = "", pageToken = "") => {
     if (!user.drive) return;
-    const ticket = ++latest.current; // a slower, older search must not overwrite a newer one
+    const ticket = ++latest.current;
     if (pageToken) setLoadingMore(true);
     else setLoading(true);
     setErr("");
@@ -88,7 +88,6 @@ export default function DrivePicker({ selected, onSelect, disabled = false, ligh
             <span>Google Drive</span>
             {selected.size > 0 && <span>· {fmtBytes(selected.size)}</span>}
             {selected.duration_sec && <span>· {fmtDur(selected.duration_sec)}</span>}
-            <span>· Fetched at publish time</span>
           </div>
         </div>
         {!disabled && (

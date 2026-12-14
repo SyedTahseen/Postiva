@@ -1,6 +1,5 @@
 import { Component } from "react";
 
-/** Last line of defence: a render error shows a recoverable screen instead of a blank page. */
 export default class ErrorBoundary extends Component {
   state = { failed: false };
 
@@ -9,7 +8,7 @@ export default class ErrorBoundary extends Component {
   }
 
   componentDidCatch(error, info) {
-    // Surface in the browser console / any error-tracking script the host page adds.
+
     console.error("Postiva UI crashed:", error, info?.componentStack);
   }
 

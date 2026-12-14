@@ -232,7 +232,7 @@ export function ConfirmDialog({ dialog, onClose }) {
   useEffect(() => {
     if (!dialog) return;
     const opener = document.activeElement;
-    cancelRef.current?.focus(); // keyboard users land inside the dialog, on the safe choice
+    cancelRef.current?.focus();
     return () => opener?.focus?.();
   }, [dialog]);
 

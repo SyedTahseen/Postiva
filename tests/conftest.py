@@ -8,7 +8,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import fakes  # noqa: E402
+import fakes
 
 _DATA = tempfile.mkdtemp(prefix="postiva-test-")
 os.environ.update(
@@ -38,7 +38,7 @@ def m():
 
 @pytest.fixture()
 def client(m):
-    m.app.config["TESTING"] = False  # exercise the real error handlers
+    m.app.config["TESTING"] = False
     return m.app.test_client()
 
 
