@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { AlertCircle, ArrowUpRight, CheckCircle2, Loader2, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { AlertCircle, ArrowUpRight, CheckCircle2, Loader2, Plus, Trash2 } from "lucide-react";
 import { api } from "../api.js";
 import { useApp } from "../ctx.js";
 import { Badge, FB, fmt, GD, IG, PageHead, TT, YT } from "../ui.jsx";
@@ -27,7 +27,6 @@ export default function Accounts() {
   const { user, setUser, posts, toast, confirm } = useApp();
   const [params, setParams] = useSearchParams();
   const [busyPlatform, setBusyPlatform] = useState(null);
-  const [refreshing, setRefreshing] = useState(false);
   const autoRefreshed = useRef(false);
 
   const connectedMsg = params.get("connected");
@@ -46,19 +45,6 @@ export default function Accounts() {
   }, [user, setUser]);
 
   const clearBanner = () => setParams({}, { replace: true });
-
-  const handleRefresh = async () => {
-    setRefreshing(true);
-    try {
-      const updated = await api.refreshAccounts();
-      setUser(updated);
-      toast("Channel information refreshed.");
-    } catch (e) {
-      toast(e.message, "error");
-    } finally {
-      setRefreshing(false);
-    }
-  };
 
   const [busyAction, setBusyAction] = useState(null);
 
@@ -120,19 +106,7 @@ export default function Accounts() {
         eyebrow="Accounts"
         title="Accounts & channels"
         sub="Manage your Postiva account, connected publishing channels, and Google Drive access."
-      >
-        {(user.youtube || user.drive || user.facebook || user.instagram || user.tiktok) && (
-          <button
-            type="button"
-            disabled={refreshing}
-            onClick={handleRefresh}
-            className="btn-secondary btn-sm"
-          >
-            <RefreshCw size={13} className={refreshing ? "animate-spin" : ""} />
-            {refreshing ? "Refreshing…" : "Refresh info"}
-          </button>
-        )}
-      </PageHead>
+      />
 
       {connectedMsg && (
         <div
