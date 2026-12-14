@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, Info, Play as PlayIcon, X } from "lucide-react";
 
 export const fmt = (
@@ -48,10 +48,12 @@ export const FB = ({ s = 16 }) => (
   </svg>
 );
 
-export const IG = ({ s = 16 }) => (
+export const IG = ({ s = 16 }) => {
+  const gid = `ig-${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
+  return (
   <svg width={s} height={s} viewBox="0 0 24 24" aria-label="Instagram" className="shrink-0">
     <defs>
-      <linearGradient id="ig-brand-grad" x1="0%" y1="100%" x2="100%" y2="0%">
+      <linearGradient id={gid} x1="0%" y1="100%" x2="100%" y2="0%">
         <stop offset="0%" stopColor="#feda75" />
         <stop offset="30%" stopColor="#fa7e1e" />
         <stop offset="60%" stopColor="#d62976" />
@@ -59,12 +61,13 @@ export const IG = ({ s = 16 }) => (
         <stop offset="100%" stopColor="#4f5bd5" />
       </linearGradient>
     </defs>
-    <rect width="24" height="24" rx="6" fill="url(#ig-brand-grad)" />
+    <rect width="24" height="24" rx="6" fill={`url(#${gid})`} />
     <rect x="4.6" y="4.6" width="14.8" height="14.8" rx="4.2" fill="none" stroke="#fff" strokeWidth="1.9" />
     <circle cx="12" cy="12" r="3.4" fill="none" stroke="#fff" strokeWidth="1.9" />
     <circle cx="16.3" cy="7.7" r="1.15" fill="#fff" />
   </svg>
-);
+  );
+};
 
 export const TT = ({ s = 16 }) => (
   <svg width={s} height={s} viewBox="0 0 24 24" aria-label="TikTok" className="shrink-0">
@@ -225,6 +228,14 @@ export function ToastViewport({ toasts, dismiss }) {
 }
 
 export function ConfirmDialog({ dialog, onClose }) {
+  const cancelRef = useRef(null);
+  useEffect(() => {
+    if (!dialog) return;
+    const opener = document.activeElement;
+    cancelRef.current?.focus(); // keyboard users land inside the dialog, on the safe choice
+    return () => opener?.focus?.();
+  }, [dialog]);
+
   useEffect(() => {
     if (!dialog) return;
     const onKey = (e) => {
@@ -252,7 +263,7 @@ export function ConfirmDialog({ dialog, onClose }) {
         </h3>
         {dialog.message && <p className="mt-2 text-sm leading-relaxed text-mute">{dialog.message}</p>}
         <div className="mt-6 flex flex-wrap items-center justify-end gap-2">
-          <button type="button" className="btn-ghost" onClick={() => onClose(false)}>
+          <button ref={cancelRef} type="button" className="btn-ghost" onClick={() => onClose(false)}>
             {dialog.cancelLabel || "Cancel"}
           </button>
           <button

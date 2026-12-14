@@ -33,11 +33,6 @@ export default function Accounts() {
   const connectedMsg = params.get("connected");
   const errorMsg = params.get("error");
 
-  useEffect(() => {
-    if (connectedMsg) toast(`${connectedMsg} connected.`);
-    else if (errorMsg) toast(errorMsg, "error");
-  }, [connectedMsg, errorMsg, toast]);
-
   // Auto-fetch channel & Drive details once if connected but not yet cached
   useEffect(() => {
     if (autoRefreshed.current) return;

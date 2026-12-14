@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { Suspense, useEffect } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import { CalendarDays, LayoutList, Link2, LogOut, Plus } from "lucide-react";
 import { useApp } from "./ctx.js";
@@ -82,27 +82,31 @@ export default function Layout() {
       </header>
 
       {/* Page Content */}
-      <main className="mx-auto w-full max-w-[1140px] flex-1 px-4 pb-24 pt-7 sm:px-6 sm:pt-10 md:pb-14 lg:px-10 lg:pt-12">
+      <main className="mx-auto w-full max-w-[1140px] flex-1 px-4 pb-10 pt-7 sm:px-6 sm:pt-10 md:pb-14 lg:px-10 lg:pt-12">
         <div key={pathname} className="animate-pageEnter">
-          <Outlet />
+          <Suspense fallback={<div className="py-24 text-center text-sm text-mute" role="status">Loading…</div>}>
+            <Outlet />
+          </Suspense>
         </div>
       </main>
 
       {/* Quiet Footer (Desktop/Tablet) */}
-      <footer className="hidden border-t border-line/70 md:block">
-        <div className="mx-auto flex max-w-[1140px] flex-wrap items-center justify-between gap-4 px-6 py-6 text-xs text-subtle lg:px-10">
-          <div className="flex items-center gap-2">
+      <footer className="border-t border-line/70 pb-[calc(4.5rem+env(safe-area-inset-bottom))] md:pb-0">
+        <div className="mx-auto flex max-w-[1140px] flex-wrap items-center justify-between gap-4 px-4 py-6 text-xs text-subtle sm:px-6 lg:px-10">
+          <div className="hidden items-center gap-2 md:flex">
             <span className="font-medium text-mute">Postiva</span>
             <span>·</span>
             <span>Scheduled video publishing for YouTube, Facebook, Instagram, and TikTok</span>
           </div>
-          <div className="flex flex-wrap items-center gap-5">
-            {NAV_ITEMS.map(({ to, label }) => (
-              <Link key={to} to={to} className="transition-colors hover:text-ink">
-                {label}
-              </Link>
-            ))}
-            <span aria-hidden className="h-3 w-px bg-line" />
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+            <span className="hidden items-center gap-5 md:flex">
+              {NAV_ITEMS.map(({ to, label }) => (
+                <Link key={to} to={to} className="transition-colors hover:text-ink">
+                  {label}
+                </Link>
+              ))}
+              <span aria-hidden className="h-3 w-px bg-line" />
+            </span>
             <Link to="/privacy" className="transition-colors hover:text-ink">
               Privacy
             </Link>

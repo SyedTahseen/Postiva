@@ -124,7 +124,7 @@ function CreateUserModal({ onClose, onCreated }) {
             className="inp"
             value={f.password}
             onChange={(e) => setF({ ...f, password: e.target.value })}
-            placeholder="At least 6 characters"
+            placeholder="At least 8 characters"
             required
           />
         </div>
@@ -207,7 +207,7 @@ function ResetPasswordModal({ target, onClose, onSaved }) {
             className="inp"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            placeholder="Minimum 6 characters"
+            placeholder="Minimum 8 characters"
             required
             autoFocus
           />

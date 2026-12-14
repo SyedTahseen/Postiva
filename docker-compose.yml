@@ -1,9 +1,15 @@
 services:
   postiva:
     build: .
+    init: true
     restart: unless-stopped
     env_file: .env
     ports:
       - "8000:8000"
     volumes:
-      - ./data:/app/data
+      # Named volume (not ./data): Docker gives it the container user's ownership, so uploads are writable.
+      - postiva-data:/app/data
+    stop_grace_period: 60s
+
+volumes:
+  postiva-data:

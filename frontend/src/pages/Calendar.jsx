@@ -157,10 +157,16 @@ export default function Calendar() {
                   type="button"
                   key={+d}
                   onClick={() => setSel(d)}
-                  aria-label={d.toDateString()}
+                  aria-label={`${d.toDateString()}${dayPosts.length ? `, ${dayPosts.length} video${dayPosts.length === 1 ? "" : "s"}` : ""}`}
+                  aria-current={isToday ? "date" : undefined}
+                  aria-pressed={isSelected}
                   className={`relative flex min-h-[54px] min-w-0 flex-col overflow-hidden p-1.5 text-left transition-colors duration-150 sm:min-h-[96px] sm:p-2 ${
-                    isOtherMonth ? "bg-bg text-subtle/50" : "bg-panel text-ink hover:bg-elev/60"
-                  } ${isSelected ? "z-10 bg-elev/70 ring-1 ring-inset ring-ink/50" : ""}`}
+                    isSelected
+                      ? "z-10 bg-elev/70 ring-1 ring-inset ring-ink/50"
+                      : isOtherMonth
+                      ? "bg-bg hover:bg-panel"
+                      : "bg-panel hover:bg-elev/60"
+                  } ${isOtherMonth && !isSelected ? "text-subtle/50" : "text-ink"}`}
                 >
                   <span
                     className={`inline-flex h-6 w-6 items-center justify-center rounded-full font-mono text-xs ${

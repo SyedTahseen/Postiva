@@ -1,0 +1,430 @@
+import io
+import os
+
+import pytest
+
+
+# ---------- health & headers ----------
+def test_healthz(client):
+    r = client.get("/healthz")
+    assert r.status_code == 200
+    assert r.get_json()["database"] is True
+
+
+def test_api_security_headers_and_no_store(client):
+    r = client.get("/api/public/info")
+    assert r.headers["X-Content-Type-Options"] == "nosniff"
+    assert r.headers["X-Frame-Options"] == "DENY"
+    assert r.headers["Cache-Control"] == "no-store"
+    assert "Referrer-Policy" in r.headers
+
+
+def test_unknown_api_route_is_json_404(client):
+    r = client.get("/api/nope")
+    assert r.status_code == 404 and r.get_json()["error"]
+
+
+def test_wrong_method_is_json_405(client):
+    r = client.put("/api/login")
+    assert r.status_code == 405 and r.get_json()["error"]
+
+
+# ---------- SPA serving ----------
+@pytest.fixture()
+def dist(m, tmp_path, monkeypatch):
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "index.html").write_text("<!doctype html><title>Postiva</title>")
+    (tmp_path / "assets" / "app-abc123.js").write_text("console.log(1)")
+    (tmp_path / "secret.txt").write_text("x")
+    web = tmp_path / "web"
+    web.mkdir()
+    for f in ("index.html", "assets"):
+        os.rename(tmp_path / f, web / f)
+    monkeypatch.setattr(m, "DIST", str(web))
+    return web
+
+
+def test_spa_index_is_revalidated_and_has_csp(client, dist):
+    r = client.get("/some/client/route")
+    assert r.status_code == 200 and b"Postiva" in r.data
+    assert r.headers["Cache-Control"] == "no-cache"
+    assert "default-src 'self'" in r.headers["Content-Security-Policy"]
+
+
+def test_spa_assets_are_immutable(client, dist):
+    r = client.get("/assets/app-abc123.js")
+    assert r.status_code == 200
+    assert "immutable" in r.headers["Cache-Control"]
+
+
+def test_spa_missing_asset_is_404_not_index(client, dist):
+    r = client.get("/assets/gone-123.js")
+    assert r.status_code == 404
+    assert b"<title>" not in r.data
+
+
+def test_spa_path_traversal_blocked(client, dist):
+    for p in ("/../secret.txt", "/%2e%2e/secret.txt", "/assets/../../secret.txt"):
+        r = client.get(p)
+        assert b"x" != r.data and r.status_code in (200, 404)
+        assert r.data != b"x"
+
+
+# ---------- registration / login ----------
+def test_register_creates_pending_user(client):
+    r = client.post("/api/register", json={"username": "Bob", "password": "longenough1"})
+    assert r.status_code == 200
+    body = r.get_json()
+    assert body["username"] == "bob" and body["status"] == "pending"
+
+
+@pytest.mark.parametrize("pw", ["short", "1234567", "x" * 129])
+def test_register_rejects_bad_passwords(client, pw):
+    r = client.post("/api/register", json={"username": "bob", "password": pw})
+    assert r.status_code == 400 and "Password" in r.get_json()["error"]
+
+
+def test_register_rejects_bad_username_and_duplicates(client, make_user):
+    assert client.post("/api/register", json={"username": "a!", "password": "longenough1"}).status_code == 400
+    make_user("taken")
+    r = client.post("/api/register", json={"username": "taken", "password": "longenough1"})
+    assert r.status_code == 400 and "taken" in r.get_json()["error"]
+
+
+def test_registration_can_be_closed(client, m):
+    m.ALLOW_REGISTRATION = False
+    r = client.post("/api/register", json={"username": "bob", "password": "longenough1"})
+    assert r.status_code == 403
+
+
+def test_register_is_rate_limited(client):
+    for i in range(5):
+        client.post("/api/register", json={"username": f"user{i}", "password": "longenough1"})
+    r = client.post("/api/register", json={"username": "user99", "password": "longenough1"})
+    assert r.status_code == 429 and "Retry-After" in r.headers
+
+
+def test_login_ok_and_wrong_password(client, make_user):
+    name, pw = make_user()
+    assert client.post("/api/login", json={"username": name, "password": "nope"}).status_code == 401
+    assert client.post("/api/login", json={"username": "ghost", "password": "nope"}).status_code == 401
+    r = client.post("/api/login", json={"username": name.upper(), "password": pw})
+    assert r.status_code == 200 and r.get_json()["username"] == "alice"
+    assert client.get("/api/me").get_json()["username"] == "alice"
+
+
+def test_login_survives_garbage_bodies(client):
+    assert client.post("/api/login", data="not json", content_type="application/json").status_code == 401
+    assert client.post("/api/login", json=["a", "list"]).status_code == 401
+
+
+def test_login_bruteforce_is_throttled(client, make_user):
+    name, pw = make_user()
+    for _ in range(10):
+        assert client.post("/api/login", json={"username": name, "password": "bad"}).status_code == 401
+    r = client.post("/api/login", json={"username": name, "password": pw})
+    assert r.status_code == 429
+    assert int(r.headers["Retry-After"]) > 0
+
+
+def test_successful_logins_do_not_consume_the_budget(client, make_user):
+    name, pw = make_user()
+    for _ in range(15):
+        assert client.post("/api/login", json={"username": name, "password": pw}).status_code == 200
+
+
+# ---------- CSRF / origin guard, body limits ----------
+def test_cross_site_write_is_blocked(client, make_user):
+    name, pw = make_user()
+    r = client.post("/api/login", json={"username": name, "password": pw}, headers={"Origin": "https://evil.example"})
+    assert r.status_code == 403
+    r = client.post("/api/login", json={"username": name, "password": pw}, headers={"Origin": "null"})
+    assert r.status_code == 403
+
+
+def test_same_origin_and_dev_server_writes_allowed(client, make_user):
+    name, pw = make_user()
+    for origin in ("http://localhost:5000", "http://localhost:5173"):
+        r = client.post("/api/login", json={"username": name, "password": pw}, headers={"Origin": origin})
+        assert r.status_code == 200
+
+
+def test_oversized_json_is_rejected(client):
+    r = client.post("/api/login", data=b'{"username":"' + b"a" * (2 * 1024 * 1024) + b'"}',
+                    content_type="application/json")
+    assert r.status_code == 413
+    assert r.get_json()["error"]
+
+
+# ---------- authorisation ----------
+def test_posts_require_login_and_approval(client, make_user, login):
+    assert client.get("/api/posts").status_code == 401
+    name, pw = make_user("pend", status="pending")
+    login(name, pw)
+    r = client.get("/api/posts")
+    assert r.status_code == 403 and "approval" in r.get_json()["error"]
+
+
+def test_approved_user_lists_only_own_posts(client, m, make_user, login):
+    name, pw = make_user()
+    other, _ = make_user("bob")
+    uid = str(m.users.find_one({"username": name})["_id"])
+    oid = str(m.users.find_one({"username": other})["_id"])
+    for owner in (uid, oid):
+        m.posts.insert_one({"user_id": owner, "title": "t", "platforms": ["youtube"], "publish_at": "2030-01-01T00:00:00",
+                            "status": "scheduled", "results": {}})
+    login(name, pw)
+    rows = client.get("/api/posts").get_json()
+    assert len(rows) == 1 and rows[0]["user_id"] == uid
+
+
+def test_user_cannot_touch_someone_elses_post(client, m, make_user, login):
+    name, pw = make_user()
+    other, _ = make_user("bob")
+    oid = str(m.users.find_one({"username": other})["_id"])
+    pid = str(m.posts.insert_one({"user_id": oid, "title": "t", "platforms": ["youtube"],
+                                  "publish_at": "2030-01-01T00:00:00", "status": "scheduled"}).inserted_id)
+    login(name, pw)
+    assert client.delete(f"/api/posts/{pid}").status_code == 404
+    assert client.patch(f"/api/posts/{pid}", json={"title": "x"}).status_code == 404
+    assert client.delete("/api/posts/not-an-id").status_code == 404
+
+
+def test_admin_endpoints_need_admin_session(client):
+    assert client.get("/api/admin/overview").status_code == 401
+    assert client.post("/api/admin/login", json={"username": "root", "password": "wrong"}).status_code == 401
+    r = client.post("/api/admin/login", json={"username": "root", "password": "correct horse battery"})
+    assert r.status_code == 200
+    assert client.get("/api/admin/overview").status_code == 200
+
+
+def test_admin_login_is_throttled(client):
+    for _ in range(5):
+        client.post("/api/admin/login", json={"username": "root", "password": "wrong"})
+    r = client.post("/api/admin/login", json={"username": "root", "password": "correct horse battery"})
+    assert r.status_code == 429
+
+
+def test_admin_password_policy(client, make_user):
+    client.post("/api/admin/login", json={"username": "root", "password": "correct horse battery"})
+    r = client.post("/api/admin/users", json={"username": "newbie", "password": "short"})
+    assert r.status_code == 400
+    r = client.post("/api/admin/users", json={"username": "newbie", "password": "longenough1"})
+    assert r.status_code == 201
+
+
+# ---------- post creation validation ----------
+def _video():
+    return (io.BytesIO(b"\x00\x00\x00\x18ftypmp42" + b"0" * 64), "clip.mp4")
+
+
+def test_new_post_requires_destination_and_video(client, make_user, login):
+    name, pw = make_user()
+    login(name, pw)
+    base = {"title": "Hello", "publish_at_utc": "2030-01-01T10:00:00Z"}
+    r = client.post("/api/posts", data={**base, "video": _video()}, content_type="multipart/form-data")
+    assert r.status_code == 400 and "destination" in r.get_json()["error"]
+    r = client.post("/api/posts", data={**base, "platforms": "youtube", "video": _video()},
+                    content_type="multipart/form-data")
+    assert r.status_code == 400 and "Connect YouTube" in r.get_json()["error"]
+    r = client.post("/api/posts", data={**base, "platforms": "tiktok"}, content_type="multipart/form-data")
+    assert r.status_code == 400
+
+
+def test_new_post_end_to_end_with_tiktok(client, m, make_user, login):
+    name, pw = make_user()
+    m.users.update_one({"username": name}, {"$set": {"tiktok_token": {"access_token": "x"}}})
+    login(name, pw)
+    r = client.post("/api/posts", content_type="multipart/form-data", data={
+        "title": "T" * 150, "description": "d" * 9000, "platforms": "tiktok",
+        "publish_at_utc": "2030-01-01T10:00:00Z", "video": _video()})
+    assert r.status_code == 201, r.get_json()
+    saved = m.posts.docs[0]
+    assert len(saved["title"]) == 100 and len(saved["description"]) == m.MAX_DESCRIPTION_CHARS
+    assert os.path.isfile(os.path.join(m.UPLOADS, saved["filename"]))
+    assert r.get_json()["status"] == "scheduled"
+
+
+def test_new_post_rejects_non_video_and_bad_date(client, m, make_user, login):
+    name, pw = make_user()
+    m.users.update_one({"username": name}, {"$set": {"tiktok_token": {"access_token": "x"}}})
+    login(name, pw)
+    ok = {"title": "t", "platforms": "tiktok", "publish_at_utc": "2030-01-01T10:00:00Z"}
+    r = client.post("/api/posts", content_type="multipart/form-data",
+                    data={**ok, "video": (io.BytesIO(b"hi"), "notes.txt")})
+    assert r.status_code == 400
+    r = client.post("/api/posts", content_type="multipart/form-data",
+                    data={**ok, "publish_at_utc": "tomorrow-ish", "video": _video()})
+    assert r.status_code == 400 and "date" in r.get_json()["error"]
+
+
+# ---------- thumbnails ----------
+class _FS:
+    def __init__(self, name, data):
+        self.filename, self._d = name, io.BytesIO(data)
+
+    def read(self, n=-1):
+        return self._d.read(n)
+
+
+def test_thumbnail_magic_bytes(m):
+    png = b"\x89PNG\r\n\x1a\n" + b"0" * 20
+    jpg = b"\xff\xd8\xff\xe0" + b"0" * 20
+    webp = b"RIFF\x00\x00\x00\x00WEBP" + b"0" * 20
+    for name, data in (("a.png", png), ("a.jpg", jpg), ("a.webp", webp)):
+        saved = m.save_thumbnail_file(_FS(name, data))
+        assert os.path.isfile(os.path.join(m.THUMBS, saved))
+    with pytest.raises(ValueError):
+        m.save_thumbnail_file(_FS("evil.png", b"<html><script>alert(1)</script></html>"))
+    with pytest.raises(ValueError):
+        m.save_thumbnail_file(_FS("big.png", png + b"0" * m.MAX_THUMB_BYTES))
+    with pytest.raises(ValueError):
+        m.save_thumbnail_file(_FS("a.gif", b"GIF89a"))
+
+
+# ---------- secret redaction ----------
+def test_redact_strips_tokens(m):
+    msg = ("HTTPSConnectionPool(host='graph.facebook.com'): Max retries exceeded with url: "
+           "/v21.0/me/accounts?fields=id&access_token=EAABsbCS1iHgBO&limit=100")
+    out = m.redact(msg)
+    assert "EAABsbCS1iHgBO" not in out and "limit=100" in out
+    assert "ya29.a0AfB_byC-0123456789abcdefgh" not in m.redact("Bearer ya29.a0AfB_byC-0123456789abcdefgh")
+    assert m.redact("status_code=FINISHED") == "status_code=FINISHED"
+    assert m.redact("Google OAuth sign-in failed") == "Google OAuth sign-in failed"
+
+
+# ---------- publishing ----------
+def test_failed_upload_error_is_redacted_and_post_marked_failed(m, make_user):
+    name, _ = make_user()
+    u = m.users.find_one({"username": name})
+    m.users.update_one({"username": name}, {"$set": {"tiktok_token": {"access_token": "x"}}})
+    fname = "vid.mp4"
+    open(os.path.join(m.UPLOADS, fname), "wb").write(b"0" * 10)
+    pid = m.posts.insert_one({"user_id": str(u["_id"]), "filename": fname, "title": "t", "platforms": ["tiktok"],
+                              "publish_at": "2020-01-01T00:00:00", "status": "posting", "results": {}}).inserted_id
+
+    def boom(*a, **k):
+        raise RuntimeError("Max retries exceeded with url: /x?access_token=SUPERSECRETTOKEN123")
+
+    orig, m.upload_tiktok = m.upload_tiktok, boom
+    try:
+        m._publish_slots.acquire()
+        m._publish_worker(m.posts.find_one({"_id": pid}))
+    finally:
+        m.upload_tiktok = orig
+    saved = m.posts.find_one({"_id": pid})
+    assert saved["status"] == "failed"
+    assert "SUPERSECRETTOKEN123" not in str(saved["results"])
+    assert os.path.exists(os.path.join(m.UPLOADS, fname))  # file kept so the user can retry
+
+
+def test_successful_upload_marks_done_and_removes_file(m, make_user):
+    name, _ = make_user()
+    u = m.users.find_one({"username": name})
+    m.users.update_one({"username": name}, {"$set": {"tiktok_token": {"access_token": "x"}}})
+    fname = "vid2.mp4"
+    open(os.path.join(m.UPLOADS, fname), "wb").write(b"0" * 10)
+    pid = m.posts.insert_one({"user_id": str(u["_id"]), "filename": fname, "title": "t", "platforms": ["tiktok"],
+                              "publish_at": "2020-01-01T00:00:00", "status": "posting", "results": {}}).inserted_id
+    orig, m.upload_tiktok = m.upload_tiktok, lambda *a, **k: "https://tiktok.example/v/1"
+    try:
+        m._publish_slots.acquire()
+        m._publish_worker(m.posts.find_one({"_id": pid}))
+    finally:
+        m.upload_tiktok = orig
+    assert m.posts.find_one({"_id": pid})["status"] == "done"
+    assert not os.path.exists(os.path.join(m.UPLOADS, fname))
+
+
+def test_unapproved_user_cannot_publish(m, make_user):
+    name, _ = make_user(status="suspended")
+    u = m.users.find_one({"username": name})
+    pid = m.posts.insert_one({"user_id": str(u["_id"]), "filename": "x.mp4", "title": "t", "platforms": ["tiktok"],
+                              "publish_at": "2020-01-01T00:00:00", "status": "posting", "results": {}}).inserted_id
+    m._publish_slots.acquire()
+    m._publish_worker(m.posts.find_one({"_id": pid}))
+    assert m.posts.find_one({"_id": pid})["status"] == "failed"
+
+
+def test_run_due_claims_each_post_once(m, make_user):
+    name, _ = make_user()
+    uid = str(m.users.find_one({"username": name})["_id"])
+    m.posts.insert_one({"user_id": uid, "filename": None, "title": "t", "platforms": [], "publish_at": "2020-01-01T00:00:00",
+                        "status": "scheduled", "results": {}})
+    p = m.posts.find_one_and_update({"status": "scheduled", "publish_at": {"$lte": m.now_utc()}},
+                                    {"$set": {"status": "posting"}}, return_document=True)
+    assert p and p["status"] == "posting"
+    assert m.posts.find_one_and_update({"status": "scheduled", "publish_at": {"$lte": m.now_utc()}},
+                                       {"$set": {"status": "posting"}}) is None
+
+
+def test_stale_posting_posts_are_requeued(m):
+    m.posts.insert_one({"user_id": "u", "title": "t", "status": "posting", "heartbeat_at": 1})
+    m.posts.insert_one({"user_id": "u", "title": "alive", "status": "posting", "heartbeat_at": m._utc_ts()})
+    m.recover_stale_posts()
+    states = {d["title"]: d["status"] for d in m.posts.docs}
+    assert states == {"t": "scheduled", "alive": "posting"}
+
+
+# ---------- operations ----------
+def test_healthz_reports_database_outage(client, m, monkeypatch):
+    def down(_):
+        raise RuntimeError("db down")
+    monkeypatch.setattr(m.mongo.admin, "command", down)
+    r = client.get("/healthz")
+    assert r.status_code == 503 and r.get_json()["database"] is False
+
+
+def test_upload_refused_when_disk_is_nearly_full(client, m, make_user, login, monkeypatch):
+    name, pw = make_user()
+    login(name, pw)
+    import collections
+    usage = collections.namedtuple("usage", "total used free")
+    monkeypatch.setattr(m.shutil, "disk_usage", lambda p: usage(10**12, 10**12, 100 * 1024 * 1024))
+    r = client.post("/api/posts", content_type="multipart/form-data",
+                    data={"title": "t", "platforms": "tiktok", "publish_at_utc": "2030-01-01T10:00:00Z",
+                          "video": (io.BytesIO(b"0" * (2 * 1024 * 1024)), "clip.mp4")})
+    assert r.status_code == 507 and "storage" in r.get_json()["error"]
+
+
+def test_unexpected_errors_return_json_500_without_details(client, m, make_user, login, monkeypatch):
+    name, pw = make_user()
+    login(name, pw)
+    monkeypatch.setattr(m, "post_json", lambda *a, **k: 1 / 0)
+    m.posts.insert_one({"user_id": str(m.users.find_one({"username": name})["_id"]), "title": "t",
+                        "platforms": [], "publish_at": "2030-01-01T00:00:00", "status": "scheduled"})
+    r = client.get("/api/posts")
+    assert r.status_code == 500
+    assert "division" not in r.get_data(as_text=True)
+
+
+# ---------- title is required and never taken from the description ----------
+def _tiktok_user(client, m, make_user, login):
+    name, pw = make_user()
+    m.users.update_one({"username": name}, {"$set": {"tiktok_token": {"access_token": "x"}}})
+    login(name, pw)
+
+
+@pytest.mark.parametrize("title", ["", "   "])
+def test_post_requires_title_even_with_description(client, m, make_user, login, title):
+    _tiktok_user(client, m, make_user, login)
+    r = client.post("/api/posts", content_type="multipart/form-data", data={
+        "title": title, "description": "Plenty of description text", "platforms": "tiktok",
+        "publish_at_utc": "2030-01-01T10:00:00Z", "video": _video()})
+    assert r.status_code == 400 and "title" in r.get_json()["error"].lower()
+    assert m.posts.docs == []
+
+
+def test_editing_cannot_blank_the_title(client, m, make_user, login):
+    _tiktok_user(client, m, make_user, login)
+    pid = client.post("/api/posts", content_type="multipart/form-data", data={
+        "title": "Keep me", "description": "d", "platforms": "tiktok",
+        "publish_at_utc": "2030-01-01T10:00:00Z", "video": _video()}).get_json()["id"]
+    assert client.patch(f"/api/posts/{pid}", json={"title": "  "}).status_code == 400
+    r = client.patch(f"/api/posts/{pid}", json={"description": "new text"})
+    assert r.status_code == 200 and r.get_json()["title"] == "Keep me"
+
+
+def test_caption_is_title_then_description(m):
+    assert m.post_caption({"title": "T", "description": "D"}) == "T\n\nD"
+    assert m.post_caption({"title": "T", "description": ""}) == "T"

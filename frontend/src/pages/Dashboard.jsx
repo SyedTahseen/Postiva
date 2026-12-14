@@ -721,7 +721,7 @@ export default function Dashboard() {
               <div>
                 <h2 className="text-[13px] font-medium text-ink">This week</h2>
                 <p className="mt-0.5 text-xs text-mute">
-                  {weekTotal} video{weekTotal === 1 ? "" : "s"} scheduled
+                  {weekTotal} video{weekTotal === 1 ? "" : "s"} this week
                 </p>
               </div>
               <Link to="/calendar" className="text-xs font-medium text-mute transition-colors hover:text-ink">

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, FileVideo, HardDrive, Link2, Loader2, RefreshCw, Search, X } from "lucide-react";
 import { api } from "../api.js";
 import { useApp } from "../ctx.js";
@@ -12,7 +12,7 @@ function fmtBytes(bytes) {
 function fmtDur(sec) {
   if (!sec) return "";
   const m = Math.floor(sec / 60);
-  const s = sec % 60;
+  const s = Math.floor(sec % 60);
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
@@ -27,20 +27,26 @@ export default function DrivePicker({ selected, onSelect, disabled = false, ligh
   const [linkMode, setLinkMode] = useState(false);
   const [linkInput, setLinkInput] = useState("");
 
+  const latest = useRef(0);
+
   const fetchFiles = useCallback(async (q = "", pageToken = "") => {
     if (!user.drive) return;
+    const ticket = ++latest.current; // a slower, older search must not overwrite a newer one
     if (pageToken) setLoadingMore(true);
     else setLoading(true);
     setErr("");
     try {
       const res = await api.driveFiles(q, pageToken);
+      if (ticket !== latest.current) return;
       setFiles((prev) => (pageToken ? [...prev, ...(res.files || [])] : res.files || []));
       setNextToken(res.next_page_token || null);
     } catch (e) {
-      setErr(e.message);
+      if (ticket === latest.current) setErr(e.message);
     } finally {
-      setLoading(false);
-      setLoadingMore(false);
+      if (ticket === latest.current) {
+        setLoading(false);
+        setLoadingMore(false);
+      }
     }
   }, [user.drive]);
 

@@ -8,11 +8,13 @@ import DrivePicker from "../components/DrivePicker.jsx";
 
 const p2 = (n) => String(n).padStart(2, "0");
 const ALLOWED_EXT = [".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v"];
+const MAX_VIDEO_BYTES = 4 * 1024 ** 3; // keep in sync with MAX_VIDEO_BYTES in app.py
 const ALLOWED_THUMB_EXT = [".jpg", ".jpeg", ".png", ".webp"];
 const MAX_THUMB_BYTES = 2 * 1024 * 1024;
 
 function formatBytes(b) {
   if (!Number.isFinite(b) || b <= 0) return "";
+  if (b >= 1073741824) return `${(b / 1073741824).toFixed(2)} GB`;
   if (b >= 1048576) return `${(b / 1048576).toFixed(2)} MB`;
   return `${Math.max(1, Math.round(b / 1024))} KB`;
 }
@@ -166,12 +168,31 @@ export default function NewVideo() {
   const valid = !Number.isNaN(when.getTime());
   const busy = pct !== null || importingDrive;
 
+  // Closing the tab mid-upload silently loses the video, so ask the browser to confirm.
+  useEffect(() => {
+    if (!busy) return;
+    const warn = (e) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [busy]);
+
   const acceptFile = (v) => {
     if (!v) return;
     const dot = v.name.lastIndexOf(".");
     const ext = dot >= 0 ? v.name.slice(dot).toLowerCase() : "";
     if (!ALLOWED_EXT.includes(ext)) {
       setErr("Unsupported video format. Choose MP4, MOV, AVI, MKV, WEBM, or M4V.");
+      return;
+    }
+    if (v.size > MAX_VIDEO_BYTES) {
+      setErr("That video is larger than the 4 GB limit.");
+      return;
+    }
+    if (v.size === 0) {
+      setErr("That file is empty.");
       return;
     }
     setErr("");
@@ -305,11 +326,10 @@ export default function NewVideo() {
     }
   };
 
-  const fileSizeMb = file ? file.size / 1048576 : 0;
-  const uploadedMb = pct !== null && file ? fileSizeMb * pct : 0;
   const fileExt = file ? file.name.split(".").pop()?.toUpperCase() : "";
   const selectedTotal = selectedYts.length + selectedFbs.length + selectedIgs.length + (tiktokOn ? 1 : 0);
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const inPast = valid && when.getTime() < Date.now() - 60000;
   const activeDuration = sourceMode === "upload" ? duration : driveFile?.duration_sec || null;
 
   return (
@@ -554,7 +574,7 @@ export default function NewVideo() {
                       {dragOver ? "Release to attach file" : "Drop your video here, or browse"}
                     </p>
                     <p className="mt-0.5 font-mono text-[11px] text-[#666c78]">
-                      MP4, MOV, MKV, WEBM · 4 GB max
+                      MP4, MOV, AVI, MKV, WEBM, M4V · 4 GB max
                     </p>
                   </div>
                 ) : (
@@ -565,7 +585,7 @@ export default function NewVideo() {
                       <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-[#666c78]">
                         <span>{fileExt}</span>
                         <span>·</span>
-                        <span>{fileSizeMb.toFixed(1)} MB</span>
+                        <span>{formatBytes(file.size)}</span>
                         {duration && <span>· {formatDuration(duration)}</span>}
                       </div>
                     </div>
@@ -721,6 +741,7 @@ export default function NewVideo() {
                   value={f.description}
                   onChange={setField("description")}
                   disabled={busy}
+                  maxLength={5000}
                   placeholder="Optional video description…"
                 />
               </div>
@@ -1111,6 +1132,7 @@ export default function NewVideo() {
                     className="inp"
                     value={f.date}
                     onChange={setField("date")}
+                    min={formatDateInput(new Date())}
                     required
                     disabled={busy}
                   />
@@ -1131,6 +1153,12 @@ export default function NewVideo() {
                 </div>
               </div>
             </div>
+
+            {inPast && (
+              <p role="status" className="mt-3 text-xs text-amber-700">
+                That time has already passed, so the video will publish right away.
+              </p>
+            )}
 
             {err && (
               <div
@@ -1161,7 +1189,7 @@ export default function NewVideo() {
                   <span>Keep this page open</span>
                   {file && (
                     <span className="font-mono">
-                      {uploadedMb.toFixed(1)} / {fileSizeMb.toFixed(1)} MB
+                      {formatBytes(file.size * pct) || "0 KB"} / {formatBytes(file.size)}
                     </span>
                   )}
                 </div>

@@ -285,6 +285,7 @@ export default function EditVideoModal({ post, onClose, onSaved }) {
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               disabled={busy}
+              maxLength={5000}
               placeholder="Optional description…"
             />
           </div>

@@ -1,18 +1,36 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { Ctx } from "./ctx.js";
 import { api } from "./api.js";
 import Layout from "./Layout.jsx";
 import Auth from "./pages/Auth.jsx";
-import Dashboard from "./pages/Dashboard.jsx";
-import NewVideo from "./pages/NewVideo.jsx";
-import Calendar from "./pages/Calendar.jsx";
-import Accounts from "./pages/Accounts.jsx";
-import Admin from "./pages/Admin.jsx";
-import AdminLogin from "./pages/AdminLogin.jsx";
 import PendingAccess from "./pages/PendingAccess.jsx";
-import { DataDeletion, PrivacyPolicy, TermsOfService } from "./pages/Legal.jsx";
 import { ConfirmDialog, Logo, ToastViewport } from "./ui.jsx";
+
+// Heavy pages load on demand so the sign-in screen and first paint stay small.
+const Dashboard = lazy(() => import("./pages/Dashboard.jsx"));
+const NewVideo = lazy(() => import("./pages/NewVideo.jsx"));
+const Calendar = lazy(() => import("./pages/Calendar.jsx"));
+const Accounts = lazy(() => import("./pages/Accounts.jsx"));
+const Admin = lazy(() => import("./pages/Admin.jsx"));
+const AdminLogin = lazy(() => import("./pages/AdminLogin.jsx"));
+const PrivacyPolicy = lazy(() => import("./pages/Legal.jsx").then((m) => ({ default: m.PrivacyPolicy })));
+const TermsOfService = lazy(() => import("./pages/Legal.jsx").then((m) => ({ default: m.TermsOfService })));
+const DataDeletion = lazy(() => import("./pages/Legal.jsx").then((m) => ({ default: m.DataDeletion })));
+
+function Splash({ children }) {
+  return (
+    <div className="grid min-h-screen place-items-center bg-bg px-6">
+      <div className="flex flex-col items-center gap-5 text-center">
+        <div className="flex items-center gap-2.5 text-sm font-medium text-mute">
+          <Logo s={22} />
+          <span>Postiva</span>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
 
 const LEGAL_PATHS = new Set(["/privacy", "/privacy-policy", "/terms", "/terms-of-service", "/data-deletion"]);
 
@@ -22,6 +40,9 @@ export default function App() {
   const isLegalRoute = LEGAL_PATHS.has(pathname);
 
   const [user, setUser] = useState(undefined);
+  const [bootError, setBootError] = useState("");
+  const userRef = useRef(user);
+  userRef.current = user;
   const [posts, setPosts] = useState([]);
   const [toasts, setToasts] = useState([]);
   const [dialog, setDialog] = useState(null);
@@ -55,11 +76,33 @@ export default function App() {
     dialogResolver.current = null;
   }, []);
 
+  const loadMe = useCallback(() => {
+    setBootError("");
+    api
+      .me()
+      .then(setUser)
+      .catch((e) => {
+        // 401/403 = not signed in. Anything else (offline, server restarting) must not look like a logout.
+        if (e.status === 401 || e.status === 403) setUser(null);
+        else setBootError(e.message);
+      });
+  }, []);
+
   useEffect(() => {
     if (isAdminRoute) return;
     if (user !== undefined) return;
-    api.me().then(setUser).catch(() => setUser(null));
-  }, [isAdminRoute, user]);
+    loadMe();
+  }, [isAdminRoute, user, loadMe]);
+
+  useEffect(() => {
+    const onExpired = () => {
+      if (!userRef.current) return;
+      setUser(null);
+      toast("Your session expired. Please sign in again.", "info");
+    };
+    window.addEventListener("postiva:session-expired", onExpired);
+    return () => window.removeEventListener("postiva:session-expired", onExpired);
+  }, [toast]);
 
   const loadPosts = useCallback(
     () =>
@@ -86,18 +129,24 @@ export default function App() {
   }, [user?.username, isApproved, isAdminRoute, loadPosts]);
 
   if (!isAdminRoute && !isLegalRoute && user === undefined) {
-    return (
-      <div className="grid min-h-screen place-items-center bg-bg px-6">
-        <div className="flex items-center gap-2.5 text-sm font-medium text-mute">
-          <Logo s={22} />
-          <span>Postiva</span>
-        </div>
-      </div>
-    );
+    if (bootError) {
+      return (
+        <Splash>
+          <p role="alert" className="max-w-xs text-sm text-mute">
+            {bootError}
+          </p>
+          <button type="button" className="btn" onClick={loadMe}>
+            Try again
+          </button>
+        </Splash>
+      );
+    }
+    return <Splash />;
   }
 
   return (
     <Ctx.Provider value={{ user, setUser, posts, loadPosts, toast, confirm }}>
+      <Suspense fallback={<Splash />}>
       <Routes>
         <Route path="/privacy" element={<PrivacyPolicy />} />
         <Route path="/privacy-policy" element={<Navigate to="/privacy" replace />} />
@@ -126,6 +175,7 @@ export default function App() {
           </Route>
         )}
       </Routes>
+      </Suspense>
       <ToastViewport toasts={toasts} dismiss={dismissToast} />
       <ConfirmDialog dialog={dialog} onClose={handleDialogClose} />
     </Ctx.Provider>

@@ -162,6 +162,8 @@ export default function Auth({ mode }) {
                       value={f.password}
                       onChange={set("password")}
                       required
+                      minLength={reg ? 8 : undefined}
+                      maxLength={128}
                       autoComplete={reg ? "new-password" : "current-password"}
                     />
                     <button
@@ -175,7 +177,7 @@ export default function Auth({ mode }) {
                   </div>
                   {reg && (
                     <p className="mt-1.5 text-[11px] text-[#666c78]">
-                      Minimum 6 characters. New accounts require admin approval before scheduling.
+                      Minimum 8 characters. New accounts require admin approval before scheduling.
                     </p>
                   )}
                 </div>
