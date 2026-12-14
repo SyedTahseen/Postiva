@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { ArrowUpRight, HardDrive, Loader2, Pencil, Plus, RotateCw, Search, Trash2, X } from "lucide-react";
 import { api } from "../api.js";
 import { useApp } from "../ctx.js";
-import { Badge, FB, fmt, GD, IG, PageHead, Plats, relTime, TT, VideoTile, YT } from "../ui.jsx";
+import { Badge, FB, fmt, FormatBadge, GD, IG, PageHead, Plats, relTime, TT, VideoTile, YT } from "../ui.jsx";
 import EditVideoModal from "../components/EditVideoModal.jsx";
 
 const ACTIVE = ["scheduled", "posting"];
@@ -58,10 +58,19 @@ function QueueRow({ p, reload, onEdit }) {
   return (
     <article className="group flex flex-col gap-3 border-t border-line px-4 py-4 transition-colors duration-150 first:border-0 hover:bg-elev/35 sm:flex-row sm:items-center sm:gap-4 sm:px-5">
       <div className="flex min-w-0 flex-1 items-start gap-3.5 sm:items-center">
-        <VideoTile src={p.thumbnail_url} alt={p.title} />
+        <VideoTile
+          src={p.thumbnail_url}
+          alt={p.title}
+          format={p.video_format}
+          width={p.video_width}
+          height={p.video_height}
+        />
 
         <div className="min-w-0 flex-1">
-          <div className="truncate text-sm font-medium text-ink">{p.title}</div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="truncate text-sm font-medium text-ink">{p.title}</span>
+            <FormatBadge format={p.video_format} />
+          </div>
 
           <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-mute">
             <span>{fmt(p.publish_at)}</span>

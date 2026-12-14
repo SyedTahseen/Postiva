@@ -417,3 +417,29 @@ def test_editing_cannot_blank_the_title(client, m, make_user, login):
 def test_caption_is_title_only(m):
     assert m.post_caption({"title": "T", "description": "D"}) == "T"
     assert m.post_caption({"title": "T", "description": ""}) == "T"
+
+
+def test_video_format_persisted_and_updated(client, m, make_user, login):
+    _tiktok_user(client, m, make_user, login)
+    r = client.post("/api/posts", content_type="multipart/form-data", data={
+        "title": "Vertical clip", "platforms": "tiktok",
+        "publish_at_utc": "2030-01-01T10:00:00Z", "video": _video(),
+        "video_width": "1080", "video_height": "1920", "duration_sec": "34"})
+    assert r.status_code == 201
+    body = r.get_json()
+    assert body["video_format"] == "reel"
+    assert body["video_width"] == 1080 and body["video_height"] == 1920
+    assert body["duration_sec"] == 34
+
+    r2 = client.patch(f"/api/posts/{body['id']}", content_type="multipart/form-data", data={
+        "title": "Wide clip", "platforms": "tiktok",
+        "video": _video("wide.mp4"), "video_width": "1920", "video_height": "1080"})
+    assert r2.status_code == 200
+    body2 = r2.get_json()
+    assert body2["video_format"] == "video"
+    assert body2["video_width"] == 1920 and body2["video_height"] == 1080
+
+    assert m.classify_video_format(1080, 1080) == "square"
+    assert m.classify_video_format(None, None, platforms=["instagram"]) == "reel"
+    assert m.classify_video_format(None, None, platforms=["youtube"]) == "video"
+

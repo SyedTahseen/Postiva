@@ -3,7 +3,7 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { AlertCircle, Camera, Check, FileVideo, HardDrive, ImagePlus, Loader2, Trash2, Upload } from "lucide-react";
 import { createPost } from "../api.js";
 import { useApp } from "../ctx.js";
-import { FB, IG, PageHead, Play, TT, YT } from "../ui.jsx";
+import { FB, FormatBadge, IG, PageHead, Play, TT, YT, detectVideoFormat, thumbBoxClass } from "../ui.jsx";
 import DrivePicker from "../components/DrivePicker.jsx";
 
 const p2 = (n) => String(n).padStart(2, "0");
@@ -90,9 +90,11 @@ export default function NewVideo() {
   const [driveFile, setDriveFile] = useState(null);
   const [previewUrl, setPreviewUrl] = useState(null);
   const [duration, setDuration] = useState(null);
+  const [videoDims, setVideoDims] = useState(null);
   const [dragOver, setDragOver] = useState(false);
   const [thumbFile, setThumbFile] = useState(null);
   const [thumbPreviewUrl, setThumbPreviewUrl] = useState(null);
+  const [thumbDims, setThumbDims] = useState(null);
   const [thumbDragOver, setThumbDragOver] = useState(false);
   const videoRef = useRef(null);
   const ytChannels = useMemo(
@@ -139,6 +141,7 @@ export default function NewVideo() {
     if (!file) {
       setPreviewUrl(null);
       setDuration(null);
+      setVideoDims(null);
       return;
     }
     const url = URL.createObjectURL(file);
@@ -149,6 +152,7 @@ export default function NewVideo() {
   useEffect(() => {
     if (!thumbFile) {
       setThumbPreviewUrl(null);
+      setThumbDims(null);
       return;
     }
     const url = URL.createObjectURL(thumbFile);
@@ -223,8 +227,9 @@ export default function NewVideo() {
       setErr("Play or load the video first to capture a frame.");
       return;
     }
-    const maxW = 1280;
-    const scale = v.videoWidth > maxW ? maxW / v.videoWidth : 1;
+    const maxDim = 1280;
+    const longest = Math.max(v.videoWidth, v.videoHeight);
+    const scale = longest > maxDim ? maxDim / longest : 1;
     const canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.round(v.videoWidth * scale));
     canvas.height = Math.max(1, Math.round(v.videoHeight * scale));
@@ -296,6 +301,14 @@ export default function NewVideo() {
     if (thumbFile) {
       fd.append("thumbnail", thumbFile);
     }
+    if (activeWidth && activeHeight) {
+      fd.append("video_width", String(activeWidth));
+      fd.append("video_height", String(activeHeight));
+    }
+    if (activeDuration) {
+      fd.append("duration_sec", String(Math.round(activeDuration)));
+    }
+    fd.append("video_format", activeFormat);
     fd.append("title", f.title.trim());
     fd.append("description", f.description);
     platforms.forEach((p) => fd.append("platforms", p));
@@ -327,9 +340,32 @@ export default function NewVideo() {
 
   const fileExt = file ? file.name.split(".").pop()?.toUpperCase() : "";
   const selectedTotal = selectedYts.length + selectedFbs.length + selectedIgs.length + (tiktokOn ? 1 : 0);
+  const selectedPlatforms = useMemo(() => {
+    const out = [];
+    if (selectedYts.length > 0) out.push("youtube");
+    if (selectedFbs.length > 0) out.push("facebook");
+    if (selectedIgs.length > 0) out.push("instagram");
+    if (tiktokOn) out.push("tiktok");
+    return out;
+  }, [selectedYts.length, selectedFbs.length, selectedIgs.length, tiktokOn]);
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const inPast = valid && when.getTime() < Date.now() - 60000;
   const activeDuration = sourceMode === "upload" ? duration : driveFile?.duration_sec || null;
+  const activeWidth = sourceMode === "upload" ? videoDims?.width || null : driveFile?.width || null;
+  const activeHeight = sourceMode === "upload" ? videoDims?.height || null : driveFile?.height || null;
+  const activeFormat = detectVideoFormat(
+    activeWidth || thumbDims?.width,
+    activeHeight || thumbDims?.height,
+    sourceMode === "drive" ? driveFile?.format : null,
+    selectedPlatforms
+  );
+  const thumbFormat = detectVideoFormat(thumbDims?.width, thumbDims?.height, activeFormat);
+  const previewFrameCls =
+    activeFormat === "reel"
+      ? "mx-auto aspect-[9/16] w-full max-w-[236px]"
+      : activeFormat === "square"
+      ? "mx-auto aspect-square w-full max-w-[320px]"
+      : "aspect-video w-full";
 
   return (
     <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-12 lg:gap-12">
@@ -344,8 +380,11 @@ export default function NewVideo() {
 
       <div className="order-3 min-w-0 space-y-4 lg:col-span-5 lg:col-start-1 lg:row-start-2">
         <section className="panel p-5">
-          <div className="mb-3 flex items-center justify-between gap-2">
-            <span className="eyebrow">Preview</span>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="eyebrow">Preview</span>
+              <FormatBadge format={activeFormat} showRatio />
+            </div>
             <div className="flex items-center gap-2">
               {sourceMode === "upload" && previewUrl && duration && !busy && (
                 <button
@@ -363,64 +402,86 @@ export default function NewVideo() {
             </div>
           </div>
 
-          {sourceMode === "upload" && previewUrl ? (
-            <div className="overflow-hidden rounded-lg border border-line bg-black">
-              <video
-                ref={videoRef}
-                src={previewUrl}
-                poster={thumbPreviewUrl || undefined}
-                controls
-                onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
-                className="aspect-video w-full object-contain"
-              />
-            </div>
-          ) : thumbPreviewUrl ? (
-            <div className="relative overflow-hidden rounded-lg border border-line bg-black">
-              <img
-                src={thumbPreviewUrl}
-                alt="Custom thumbnail preview"
-                className="aspect-video w-full object-cover"
-              />
-              <span className="absolute bottom-2 left-2 inline-flex items-center gap-1 rounded bg-black/75 px-2 py-0.5 font-mono text-[10px] text-white">
-                <ImagePlus size={11} /> Custom thumbnail
-              </span>
-            </div>
-          ) : sourceMode === "drive" && driveFile?.thumbnail ? (
-            <div className="relative overflow-hidden rounded-lg border border-line bg-black">
-              <img
-                src={driveFile.thumbnail}
-                alt={driveFile.name}
-                referrerPolicy="no-referrer"
-                className="aspect-video w-full object-cover"
-              />
-              <span className="absolute bottom-2 left-2 inline-flex items-center gap-1 rounded bg-black/75 px-2 py-0.5 font-mono text-[10px] text-white">
-                <HardDrive size={11} /> Google Drive
-              </span>
-            </div>
-          ) : (
-            <div className="grid aspect-video w-full place-items-center rounded-lg border border-line bg-[#16181e] text-subtle">
-              <div className="flex flex-col items-center gap-2">
-                {sourceMode === "drive" && driveFile ? (
-                  <>
-                    <HardDrive size={18} className="text-ink" />
-                    <span className="max-w-[220px] truncate text-xs text-mute">{driveFile.name}</span>
-                  </>
-                ) : (
-                  <>
-                    <Play size={18} />
-                    <span className="text-xs">No video selected</span>
-                  </>
-                )}
+          <div
+            className={
+              activeFormat === "video"
+                ? ""
+                : "rounded-lg border border-line bg-[#0a0b0e] px-3 py-3"
+            }
+          >
+            {sourceMode === "upload" && previewUrl ? (
+              <div className={`overflow-hidden rounded-lg border border-line bg-black ${previewFrameCls}`}>
+                <video
+                  ref={videoRef}
+                  src={previewUrl}
+                  poster={thumbPreviewUrl || undefined}
+                  controls
+                  onLoadedMetadata={(e) => {
+                    const el = e.currentTarget;
+                    setDuration(el.duration);
+                    if (el.videoWidth && el.videoHeight) {
+                      setVideoDims({ width: el.videoWidth, height: el.videoHeight });
+                    }
+                  }}
+                  className="h-full w-full object-contain"
+                />
               </div>
-            </div>
-          )}
+            ) : thumbPreviewUrl ? (
+              <div className={`relative overflow-hidden rounded-lg border border-line bg-black ${previewFrameCls}`}>
+                <img
+                  src={thumbPreviewUrl}
+                  alt="Custom thumbnail preview"
+                  onLoad={(e) =>
+                    setThumbDims({ width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight })
+                  }
+                  className="h-full w-full object-cover"
+                />
+                <span className="absolute bottom-2 left-2 inline-flex items-center gap-1 rounded bg-black/75 px-2 py-0.5 font-mono text-[10px] text-white">
+                  <ImagePlus size={11} /> Custom thumbnail
+                </span>
+              </div>
+            ) : sourceMode === "drive" && driveFile?.thumbnail ? (
+              <div className={`relative overflow-hidden rounded-lg border border-line bg-black ${previewFrameCls}`}>
+                <img
+                  src={driveFile.thumbnail}
+                  alt={driveFile.name}
+                  referrerPolicy="no-referrer"
+                  className="h-full w-full object-cover"
+                />
+                <span className="absolute bottom-2 left-2 inline-flex items-center gap-1 rounded bg-black/75 px-2 py-0.5 font-mono text-[10px] text-white">
+                  <HardDrive size={11} /> Google Drive
+                </span>
+              </div>
+            ) : (
+              <div
+                className={`grid place-items-center rounded-lg border border-line bg-[#16181e] text-subtle ${previewFrameCls}`}
+              >
+                <div className="flex flex-col items-center gap-2 px-4 text-center">
+                  {sourceMode === "drive" && driveFile ? (
+                    <>
+                      <HardDrive size={18} className="text-ink" />
+                      <span className="max-w-[200px] truncate text-xs text-mute">{driveFile.name}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play size={18} />
+                      <span className="text-xs">No video selected</span>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
 
           {sourceMode === "upload" && previewUrl && thumbPreviewUrl && (
             <div className="mt-3 flex items-center gap-2.5 rounded-lg border border-line bg-bg px-2.5 py-2">
               <img
                 src={thumbPreviewUrl}
                 alt="Custom thumbnail"
-                className="h-9 w-16 shrink-0 rounded border border-line object-cover"
+                onLoad={(e) =>
+                  setThumbDims({ width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight })
+                }
+                className={`shrink-0 rounded border border-line bg-black object-cover ${thumbBoxClass(thumbFormat, "sm")}`}
               />
               <div className="min-w-0 flex-1">
                 <div className="text-[11px] font-medium text-ink">Custom thumbnail attached</div>
@@ -584,6 +645,13 @@ export default function NewVideo() {
                         <span>·</span>
                         <span>{formatBytes(file.size)}</span>
                         {duration && <span>· {formatDuration(duration)}</span>}
+                        {videoDims && (
+                          <>
+                            <span>·</span>
+                            <span>{videoDims.width}×{videoDims.height}</span>
+                          </>
+                        )}
+                        <FormatBadge format={activeFormat} light />
                       </div>
                     </div>
                     {!busy && (
@@ -652,7 +720,7 @@ export default function NewVideo() {
                     }}
                     className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
                   />
-                  <div className="grid h-10 w-16 shrink-0 place-items-center rounded border border-[#d7dbe3] bg-white text-[#4b5563]">
+                  <div className={`grid shrink-0 place-items-center rounded border border-[#d7dbe3] bg-white text-[#4b5563] ${thumbBoxClass(activeFormat, "sm")}`}>
                     <ImagePlus size={16} />
                   </div>
                   <div className="min-w-0 flex-1">
@@ -669,7 +737,10 @@ export default function NewVideo() {
                   <img
                     src={thumbPreviewUrl}
                     alt="Selected thumbnail"
-                    className="h-12 w-20 shrink-0 rounded border border-[#d7dbe3] bg-black object-cover"
+                    onLoad={(e) =>
+                      setThumbDims({ width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight })
+                    }
+                    className={`shrink-0 rounded border border-[#d7dbe3] bg-black object-cover ${thumbBoxClass(thumbFormat, "md")}`}
                   />
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-[13px] font-medium text-[#0f1014]">{thumbFile.name}</div>

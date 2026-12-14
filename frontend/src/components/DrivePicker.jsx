@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, FileVideo, HardDrive, Link2, Loader2, RefreshCw, Search, X } from "lucide-react";
 import { api } from "../api.js";
 import { useApp } from "../ctx.js";
+import { FormatBadge, detectVideoFormat } from "../ui.jsx";
 
 function fmtBytes(bytes) {
   if (!bytes) return "";
@@ -77,6 +78,10 @@ export default function DrivePicker({ selected, onSelect, disabled = false, ligh
   }
 
   if (selected) {
+    const selFmt =
+      selected.width && selected.height
+        ? detectVideoFormat(selected.width, selected.height, selected.format)
+        : selected.format || null;
     return (
       <div className={`flex items-center gap-3 rounded-lg border ${borderCls} ${subtleBg} p-3`}>
         <FileVideo size={18} className={`shrink-0 ${primaryText}`} />
@@ -88,6 +93,7 @@ export default function DrivePicker({ selected, onSelect, disabled = false, ligh
             <span>Google Drive</span>
             {selected.size > 0 && <span>· {fmtBytes(selected.size)}</span>}
             {selected.duration_sec && <span>· {fmtDur(selected.duration_sec)}</span>}
+            {selFmt && <FormatBadge format={selFmt} light={light} />}
           </div>
         </div>
         {!disabled && (
@@ -174,38 +180,55 @@ export default function DrivePicker({ selected, onSelect, disabled = false, ligh
             </p>
           ) : (
             <div className="max-h-52 space-y-1 overflow-y-auto pr-0.5">
-              {files.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  disabled={disabled}
-                  onClick={() => onSelect(item)}
-                  className={`flex w-full items-center gap-2.5 rounded-md border border-transparent px-2 py-2 text-left transition-colors ${
-                    light ? "hover:border-[#d7dbe3] hover:bg-white" : "hover:border-line hover:bg-elev"
-                  }`}
-                >
-                  {item.thumbnail ? (
-                    <img
-                      src={item.thumbnail}
-                      alt=""
-                      referrerPolicy="no-referrer"
-                      className="h-9 w-14 shrink-0 rounded object-cover bg-black/20"
-                    />
-                  ) : (
-                    <div className={`grid h-9 w-14 shrink-0 place-items-center rounded border ${borderCls}`}>
-                      <FileVideo size={14} className={mutedText} />
+              {files.map((item) => {
+                const itemFmt =
+                  item.width && item.height
+                    ? detectVideoFormat(item.width, item.height, item.format)
+                    : item.format || "video";
+                const thumbDims =
+                  itemFmt === "reel"
+                    ? "h-12 w-7"
+                    : itemFmt === "square"
+                    ? "h-10 w-10"
+                    : "h-9 w-14";
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => onSelect(item)}
+                    className={`flex w-full items-center gap-2.5 rounded-md border border-transparent px-2 py-2 text-left transition-colors ${
+                      light ? "hover:border-[#d7dbe3] hover:bg-white" : "hover:border-line hover:bg-elev"
+                    }`}
+                  >
+                    <div className="flex w-14 shrink-0 items-center justify-center">
+                      {item.thumbnail ? (
+                        <img
+                          src={item.thumbnail}
+                          alt=""
+                          referrerPolicy="no-referrer"
+                          className={`rounded bg-black/20 object-cover ${thumbDims}`}
+                        />
+                      ) : (
+                        <div className={`grid place-items-center rounded border ${borderCls} ${thumbDims}`}>
+                          <FileVideo size={14} className={mutedText} />
+                        </div>
+                      )}
                     </div>
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <div className={`truncate text-xs font-medium ${primaryText}`}>{item.name}</div>
-                    <div className={`mt-0.5 flex items-center gap-1.5 font-mono text-[10px] ${mutedText}`}>
-                      {item.size > 0 && <span>{fmtBytes(item.size)}</span>}
-                      {item.duration_sec && <span>· {fmtDur(item.duration_sec)}</span>}
+                    <div className="min-w-0 flex-1">
+                      <div className={`truncate text-xs font-medium ${primaryText}`}>{item.name}</div>
+                      <div className={`mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[10px] ${mutedText}`}>
+                        {(item.width && item.height) || item.format ? (
+                          <FormatBadge format={itemFmt} light={light} />
+                        ) : null}
+                        {item.size > 0 && <span>{fmtBytes(item.size)}</span>}
+                        {item.duration_sec && <span>· {fmtDur(item.duration_sec)}</span>}
+                      </div>
                     </div>
-                  </div>
-                  <Check size={14} className={`shrink-0 opacity-0 ${primaryText}`} />
-                </button>
-              ))}
+                    <Check size={14} className={`shrink-0 opacity-0 ${primaryText}`} />
+                  </button>
+                );
+              })}
 
               {nextToken && (
                 <button

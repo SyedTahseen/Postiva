@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { ArrowUpRight, ChevronLeft, ChevronRight, Loader2, Pencil, Plus, RotateCw, Trash2 } from "lucide-react";
 import { api } from "../api.js";
 import { useApp } from "../ctx.js";
-import { Badge, PageHead, Plats, VideoTile } from "../ui.jsx";
+import { Badge, FormatBadge, PageHead, Plats, VideoTile } from "../ui.jsx";
 import EditVideoModal from "../components/EditVideoModal.jsx";
 
 const DOT = {
@@ -230,9 +230,19 @@ export default function Calendar() {
                 return (
                   <div key={p.id} className="group px-5 py-4">
                     <div className="flex items-start gap-3">
-                      <VideoTile size="sm" src={p.thumbnail_url} alt={p.title} />
+                      <VideoTile
+                        size="sm"
+                        src={p.thumbnail_url}
+                        alt={p.title}
+                        format={p.video_format}
+                        width={p.video_width}
+                        height={p.video_height}
+                      />
                       <div className="min-w-0 flex-1">
-                        <div className="truncate text-sm font-medium text-ink">{p.title}</div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="truncate text-sm font-medium text-ink">{p.title}</span>
+                          <FormatBadge format={p.video_format} />
+                        </div>
                         <div className="mt-1 flex items-center gap-2 text-xs text-mute">
                           <span>{hm(p.d)}</span>
                           <span className="text-subtle">·</span>

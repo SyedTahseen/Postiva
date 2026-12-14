@@ -1,4 +1,4 @@
-import atexit, base64, hashlib, hmac, io, logging, os, re, json, secrets, shutil, threading, time, uuid, datetime as dt
+import atexit, base64, hashlib, hmac, io, logging, os, re, json, secrets, shutil, struct, threading, time, uuid, datetime as dt
 from concurrent.futures import ThreadPoolExecutor
 from functools import wraps
 from urllib.parse import urlsplit
@@ -825,7 +825,7 @@ def inspect_drive_video(u, file_id_or_url):
     try:
         meta = drive.files().get(
             fileId=file_id,
-            fields="id,name,mimeType,size,trashed",
+            fields="id,name,mimeType,size,trashed,videoMediaMetadata",
             supportsAllDrives=True,
         ).execute()
     except Exception as e:
@@ -847,12 +847,19 @@ def inspect_drive_video(u, file_id_or_url):
     if size > MAX_VIDEO_BYTES:
         raise ValueError("Google Drive video exceeds the 4 GB limit.")
 
+    vmeta = meta.get("videoMediaMetadata") or {}
+    dur_ms = vmeta.get("durationMillis")
+    duration_sec = round(int(dur_ms) / 1000) if dur_ms and str(dur_ms).isdigit() else None
+
     return {
         "file_id": file_id,
         "name": orig_name,
         "ext": ext,
         "mime_type": mime,
         "size": size,
+        "width": parse_pos_int(vmeta.get("width")),
+        "height": parse_pos_int(vmeta.get("height")),
+        "duration_sec": duration_sec,
     }
 
 
@@ -1156,11 +1163,128 @@ def remove_thumbnail_file(fname):
         pass
 
 
+VIDEO_FORMATS = {"video", "reel", "square"}
+
+
+def parse_pos_int(val, max_val=16384):
+    if val is None or val == "":
+        return None
+    try:
+        n = int(float(val))
+        return n if 0 < n <= max_val else None
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_pos_duration(val):
+    if val is None or val == "":
+        return None
+    try:
+        n = float(val)
+        return round(n) if 0 < n <= 86400 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def read_image_size(path):
+    """Read (width, height) from PNG, JPEG, or WEBP headers without external deps."""
+    if not path or not os.path.isfile(path):
+        return None, None
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(32)
+            if len(head) >= 24 and head.startswith(b"\x89PNG\r\n\x1a\n"):
+                w, h = struct.unpack(">II", head[16:24])
+                return (w, h) if w > 0 and h > 0 else (None, None)
+            if len(head) >= 30 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+                chunk = head[12:16]
+                if chunk == b"VP8X":
+                    w = 1 + int.from_bytes(head[24:27], "little")
+                    h = 1 + int.from_bytes(head[27:30], "little")
+                    return (w, h) if w > 0 and h > 0 else (None, None)
+                if chunk == b"VP8 ":
+                    w, h = struct.unpack("<HH", head[26:30])
+                    w, h = w & 0x3FFF, h & 0x3FFF
+                    return (w, h) if w > 0 and h > 0 else (None, None)
+                if chunk == b"VP8L":
+                    bits = struct.unpack("<I", head[21:25])[0]
+                    w = (bits & 0x3FFF) + 1
+                    h = ((bits >> 14) & 0x3FFF) + 1
+                    return (w, h) if w > 0 and h > 0 else (None, None)
+            if head.startswith(b"\xff\xd8"):
+                fh.seek(2)
+                while True:
+                    b = fh.read(1)
+                    if not b:
+                        break
+                    while b == b"\xff":
+                        b = fh.read(1)
+                    if not b:
+                        break
+                    marker = b[0]
+                    if marker in (0xD8, 0xD9, 0x01) or (0xD0 <= marker <= 0xD7):
+                        continue
+                    seg_len_bytes = fh.read(2)
+                    if len(seg_len_bytes) < 2:
+                        break
+                    seg_len = struct.unpack(">H", seg_len_bytes)[0]
+                    if seg_len < 2:
+                        break
+                    if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+                        sof = fh.read(5)
+                        if len(sof) == 5:
+                            h, w = struct.unpack(">HH", sof[1:5])
+                            return (w, h) if w > 0 and h > 0 else (None, None)
+                        break
+                    fh.seek(seg_len - 2, os.SEEK_CUR)
+    except OSError:
+        return None, None
+    return None, None
+
+
+def classify_video_format(width=None, height=None, explicit=None, platforms=None, thumb_path=None):
+    w = parse_pos_int(width)
+    h = parse_pos_int(height)
+    if w and h:
+        ratio = w / h
+        if ratio < 0.85:
+            return "reel"
+        if ratio <= 1.15:
+            return "square"
+        return "video"
+    exp = str(explicit or "").strip().lower()
+    if exp == "short":
+        exp = "reel"
+    if exp in VIDEO_FORMATS:
+        return exp
+    if thumb_path:
+        tw, th = read_image_size(thumb_path)
+        if tw and th:
+            ratio = tw / th
+            if ratio < 0.85:
+                return "reel"
+            if ratio <= 1.15:
+                return "square"
+            return "video"
+    plats = [str(x).lower() for x in (platforms or []) if x]
+    if plats and set(plats).issubset({"instagram", "tiktok"}):
+        return "reel"
+    return "video"
+
+
 def post_json(p, owner_username=None):
     yt_targets = post_yt_targets(p)
     fb_targets = post_fb_targets(p)
     ig_targets = post_ig_targets(p)
     thumb_url = post_thumbnail_url(p)
+    tf = p.get("thumbnail_filename")
+    thumb_path = os.path.join(THUMBS, tf) if tf else None
+    vid_w = parse_pos_int(p.get("video_width"))
+    vid_h = parse_pos_int(p.get("video_height"))
+    vid_dur = parse_pos_duration(p.get("duration_sec"))
+    vid_fmt = classify_video_format(
+        vid_w, vid_h, explicit=p.get("video_format"), platforms=p.get("platforms"), thumb_path=thumb_path
+    )
     out = {
         "id": str(p["_id"]),
         "user_id": p.get("user_id"),
@@ -1175,6 +1299,10 @@ def post_json(p, owner_username=None):
         "original_name": p.get("original_name") or p.get("filename") or "",
         "thumbnail_url": thumb_url,
         "has_thumbnail": bool(thumb_url),
+        "video_width": vid_w,
+        "video_height": vid_h,
+        "duration_sec": vid_dur,
+        "video_format": vid_fmt,
         "tiktok_privacy": p.get("tiktok_privacy", "PUBLIC_TO_EVERYONE"),
         "ig_share_to_feed": bool(p.get("ig_share_to_feed", True)),
         "yt_targets": yt_targets,
@@ -1538,6 +1666,11 @@ def api_new_post():
         except ValueError as e:
             return err(str(e))
 
+    vid_width = parse_pos_int(request.form.get("video_width"))
+    vid_height = parse_pos_int(request.form.get("video_height"))
+    vid_duration = parse_pos_duration(request.form.get("duration_sec"))
+    vid_format_raw = (request.form.get("video_format") or "").strip().lower()
+
     drive_file_id = None
     if f and f.filename:
         ext = os.path.splitext(f.filename)[1].lower()
@@ -1555,6 +1688,9 @@ def api_new_post():
             orig_name = info["name"]
             drive_file_id = info["file_id"]
             source = "drive"
+            vid_width = info.get("width") or vid_width
+            vid_height = info.get("height") or vid_height
+            vid_duration = info.get("duration_sec") or vid_duration
         except ValueError as e:
             remove_thumbnail_file(thumb_name)
             return err(str(e))
@@ -1565,6 +1701,11 @@ def api_new_post():
         remove_thumbnail_file(thumb_name)
         return err("Choose a video file or select one from Google Drive.")
 
+    thumb_path = os.path.join(THUMBS, thumb_name) if thumb_name else None
+    vid_format = classify_video_format(
+        vid_width, vid_height, explicit=vid_format_raw, platforms=plats, thumb_path=thumb_path
+    )
+
     r = posts.insert_one({
         "user_id": session["uid"],
         "filename": name,
@@ -1572,6 +1713,10 @@ def api_new_post():
         "drive_file_id": drive_file_id,
         "thumbnail_filename": thumb_name,
         "source": source,
+        "video_width": vid_width,
+        "video_height": vid_height,
+        "duration_sec": vid_duration,
+        "video_format": vid_format,
         "title": title,
         "description": description,
         "platforms": plats,
@@ -1624,6 +1769,10 @@ def api_update_post(pid):
         new_thumb = request.files.get("thumbnail")
         remove_thumb = parse_bool_flag(request.form.get("remove_thumbnail"), default=False)
         drive_ref = (request.form.get("drive_file_id") or request.form.get("drive_url") or "").strip()
+        vid_width_in = parse_pos_int(request.form.get("video_width"))
+        vid_height_in = parse_pos_int(request.form.get("video_height"))
+        vid_dur_in = parse_pos_duration(request.form.get("duration_sec"))
+        vid_fmt_in = (request.form.get("video_format") or "").strip().lower()
         tt_priv_raw = request.form.get("tiktok_privacy")
         ig_share_raw = request.form.get("ig_share_to_feed") if "ig_share_to_feed" in request.form else None
         if "yt_channel_ids" in request.form:
@@ -1654,6 +1803,10 @@ def api_update_post(pid):
         new_thumb = None
         remove_thumb = parse_bool_flag(d.get("remove_thumbnail"), default=False)
         drive_ref = str(d.get("drive_file_id") or d.get("drive_url") or "").strip()
+        vid_width_in = parse_pos_int(d.get("video_width"))
+        vid_height_in = parse_pos_int(d.get("video_height"))
+        vid_dur_in = parse_pos_duration(d.get("duration_sec"))
+        vid_fmt_in = str(d.get("video_format") or "").strip().lower()
         tt_priv_raw = d.get("tiktok_privacy")
         ig_share_raw = d.get("ig_share_to_feed") if "ig_share_to_feed" in d else None
         if "yt_channel_ids" in d:
@@ -1725,6 +1878,9 @@ def api_update_post(pid):
 
     old_filename = None
     video_replaced = False
+    eff_w = p.get("video_width")
+    eff_h = p.get("video_height")
+    eff_dur = p.get("duration_sec")
     if new_file and new_file.filename:
         ext = os.path.splitext(new_file.filename)[1].lower()
         if ext not in VIDEO_EXT:
@@ -1737,6 +1893,12 @@ def api_update_post(pid):
         updates["original_name"] = new_file.filename
         updates["drive_file_id"] = None
         updates["source"] = "upload"
+        eff_w = vid_width_in
+        eff_h = vid_height_in
+        eff_dur = vid_dur_in
+        updates["video_width"] = eff_w
+        updates["video_height"] = eff_h
+        updates["duration_sec"] = eff_dur
         video_replaced = True
     elif drive_ref:
         try:
@@ -1752,7 +1914,33 @@ def api_update_post(pid):
         updates["original_name"] = info["name"]
         updates["drive_file_id"] = info["file_id"]
         updates["source"] = "drive"
+        eff_w = info.get("width") or vid_width_in
+        eff_h = info.get("height") or vid_height_in
+        eff_dur = info.get("duration_sec") or vid_dur_in
+        updates["video_width"] = eff_w
+        updates["video_height"] = eff_h
+        updates["duration_sec"] = eff_dur
         video_replaced = True
+    else:
+        if vid_width_in and vid_height_in:
+            eff_w = vid_width_in
+            eff_h = vid_height_in
+            updates["video_width"] = eff_w
+            updates["video_height"] = eff_h
+        if vid_dur_in:
+            eff_dur = vid_dur_in
+            updates["duration_sec"] = eff_dur
+
+    eff_thumb_name = updates.get("thumbnail_filename", p.get("thumbnail_filename"))
+    eff_thumb_path = os.path.join(THUMBS, eff_thumb_name) if eff_thumb_name else None
+    if video_replaced or vid_fmt_in or (vid_width_in and vid_height_in) or new_thumb_name or remove_thumb:
+        updates["video_format"] = classify_video_format(
+            eff_w,
+            eff_h,
+            explicit=vid_fmt_in or (None if video_replaced else p.get("video_format")),
+            platforms=plats,
+            thumb_path=eff_thumb_path,
+        )
 
     if p["status"] == "failed" and (video_replaced or publish_raw):
         updates["status"] = "scheduled"
@@ -2118,6 +2306,8 @@ def api_drive_files():
         for item in resp.get("files") or []:
             vmeta = item.get("videoMediaMetadata") or {}
             dur_ms = vmeta.get("durationMillis")
+            w = parse_pos_int(vmeta.get("width"))
+            h = parse_pos_int(vmeta.get("height"))
             files.append({
                 "id": item["id"],
                 "name": item.get("name", "Untitled"),
@@ -2126,8 +2316,9 @@ def api_drive_files():
                 "modifiedTime": item.get("modifiedTime"),
                 "thumbnail": item.get("thumbnailLink"),
                 "duration_sec": round(int(dur_ms) / 1000) if dur_ms else None,
-                "width": vmeta.get("width"),
-                "height": vmeta.get("height"),
+                "width": w,
+                "height": h,
+                "format": classify_video_format(w, h) if (w and h) else None,
             })
         return jsonify({"files": files, "next_page_token": resp.get("nextPageToken")})
     except Exception as e:

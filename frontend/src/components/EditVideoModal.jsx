@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { AlertCircle, Check, FileVideo, HardDrive, ImagePlus, Loader2, Trash2, Upload, X } from "lucide-react";
 import { api, updatePostForm } from "../api.js";
 import { useApp } from "../ctx.js";
-import { FB, IG, TT, YT } from "../ui.jsx";
+import { FB, FormatBadge, IG, TT, YT, detectVideoFormat, thumbBoxClass } from "../ui.jsx";
 import DrivePicker from "./DrivePicker.jsx";
 
 const p2 = (n) => String(n).padStart(2, "0");
@@ -71,17 +71,45 @@ export default function EditVideoModal({ post, onClose, onSaved }) {
 
   const [replaceMode, setReplaceMode] = useState("keep");
   const [file, setFile] = useState(null);
+  const [fileMeta, setFileMeta] = useState(null);
   const [driveFile, setDriveFile] = useState(null);
   const [thumbFile, setThumbFile] = useState(null);
   const [thumbPreviewUrl, setThumbPreviewUrl] = useState(null);
+  const [thumbDims, setThumbDims] = useState(null);
   const [removeThumb, setRemoveThumb] = useState(false);
   const [pct, setPct] = useState(null);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState("");
 
   useEffect(() => {
+    if (!file) {
+      setFileMeta(null);
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    const v = document.createElement("video");
+    v.preload = "metadata";
+    v.onloadedmetadata = () => {
+      setFileMeta({
+        width: v.videoWidth || null,
+        height: v.videoHeight || null,
+        duration_sec: Number.isFinite(v.duration) && v.duration > 0 ? Math.round(v.duration) : null,
+      });
+      URL.revokeObjectURL(url);
+    };
+    v.onerror = () => URL.revokeObjectURL(url);
+    v.src = url;
+    return () => {
+      v.onloadedmetadata = null;
+      v.onerror = null;
+      URL.revokeObjectURL(url);
+    };
+  }, [file]);
+
+  useEffect(() => {
     if (!thumbFile) {
       setThumbPreviewUrl(null);
+      setThumbDims(null);
       return;
     }
     const url = URL.createObjectURL(thumbFile);
@@ -173,8 +201,23 @@ export default function EditVideoModal({ post, onClose, onSaved }) {
         fd.append("publish_at_utc", when.toISOString());
         if (replaceMode === "upload" && file) {
           fd.append("video", file);
+          if (fileMeta?.width && fileMeta?.height) {
+            fd.append("video_width", String(fileMeta.width));
+            fd.append("video_height", String(fileMeta.height));
+          }
+          if (fileMeta?.duration_sec) {
+            fd.append("duration_sec", String(fileMeta.duration_sec));
+          }
+          fd.append("video_format", activeFormat);
         } else if (replaceMode === "drive" && driveFile) {
           fd.append("drive_file_id", driveFile.id);
+          if (driveFile.width && driveFile.height) {
+            fd.append("video_width", String(driveFile.width));
+            fd.append("video_height", String(driveFile.height));
+          }
+          if (driveFile.duration_sec) {
+            fd.append("duration_sec", String(driveFile.duration_sec));
+          }
         }
         if (thumbFile) {
           fd.append("thumbnail", thumbFile);
@@ -201,6 +244,13 @@ export default function EditVideoModal({ post, onClose, onSaved }) {
         }
         if (replaceMode === "drive" && driveFile) {
           payload.drive_file_id = driveFile.id;
+          if (driveFile.width && driveFile.height) {
+            payload.video_width = driveFile.width;
+            payload.video_height = driveFile.height;
+          }
+          if (driveFile.duration_sec) {
+            payload.duration_sec = driveFile.duration_sec;
+          }
         }
         if (removeThumb) {
           payload.remove_thumbnail = true;
@@ -218,6 +268,25 @@ export default function EditVideoModal({ post, onClose, onSaved }) {
   };
 
   const effectiveThumbUrl = thumbPreviewUrl || (!removeThumb ? post.thumbnail_url : null);
+  const activeWidth =
+    replaceMode === "upload" && file
+      ? fileMeta?.width
+      : replaceMode === "drive" && driveFile
+      ? driveFile.width
+      : post.video_width;
+  const activeHeight =
+    replaceMode === "upload" && file
+      ? fileMeta?.height
+      : replaceMode === "drive" && driveFile
+      ? driveFile.height
+      : post.video_height;
+  const activeFormat = detectVideoFormat(
+    activeWidth,
+    activeHeight,
+    replaceMode === "keep" ? post.video_format : replaceMode === "drive" ? driveFile?.format : null,
+    post.platforms
+  );
+  const thumbFormat = detectVideoFormat(thumbDims?.width, thumbDims?.height, activeFormat);
 
   const busy = saving;
 
@@ -234,10 +303,13 @@ export default function EditVideoModal({ post, onClose, onSaved }) {
         className="flex max-h-[90vh] w-full max-w-lg animate-modalIn flex-col overflow-hidden rounded-xl border border-line bg-panel shadow-2xl"
       >
         <div className="flex items-center justify-between border-b border-line px-5 py-4">
-          <div>
-            <h2 id="edit-video-title" className="text-base font-medium text-ink">
-              Edit scheduled video
-            </h2>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 id="edit-video-title" className="text-base font-medium text-ink">
+                Edit scheduled video
+              </h2>
+              <FormatBadge format={activeFormat} showRatio />
+            </div>
             {post.original_name && (
               <p className="mt-0.5 truncate text-xs text-mute">
                 Current file: {post.original_name}
@@ -786,7 +858,10 @@ export default function EditVideoModal({ post, onClose, onSaved }) {
                 <img
                   src={effectiveThumbUrl}
                   alt="Video thumbnail"
-                  className="h-12 w-20 shrink-0 rounded border border-line bg-black object-cover"
+                  onLoad={(e) =>
+                    setThumbDims({ width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight })
+                  }
+                  className={`shrink-0 rounded border border-line bg-black object-cover ${thumbBoxClass(thumbFormat, "md")}`}
                 />
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-xs font-medium text-ink">
@@ -837,7 +912,7 @@ export default function EditVideoModal({ post, onClose, onSaved }) {
                     }}
                     className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
                   />
-                  <div className="grid h-9 w-14 shrink-0 place-items-center rounded border border-line bg-panel text-mute">
+                  <div className={`grid shrink-0 place-items-center rounded border border-line bg-panel text-mute ${thumbBoxClass(activeFormat, "sm")}`}>
                     <ImagePlus size={15} />
                   </div>
                   <div className="min-w-0 flex-1">

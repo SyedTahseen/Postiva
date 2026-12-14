@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { AlertCircle, CheckCircle2, Info, Play as PlayIcon, X } from "lucide-react";
+import { AlertCircle, CheckCircle2, Film, Info, Play as PlayIcon, Smartphone, Square, X } from "lucide-react";
 
 export const fmt = (
   u,
@@ -102,27 +102,123 @@ export const Play = ({ size = 14 }) => (
   <PlayIcon size={size} className="translate-x-[1px] fill-current" aria-hidden="true" />
 );
 
-export function VideoTile({ size = "md", src = null, alt = "" }) {
+export const VIDEO_FORMAT_META = {
+  reel: { label: "Reel", fullLabel: "Reel / Short", ratio: "9:16" },
+  square: { label: "Square", fullLabel: "Square", ratio: "1:1" },
+  video: { label: "Video", fullLabel: "Video", ratio: "16:9" },
+};
+
+export function detectVideoFormat(width, height, explicit = null, platforms = null) {
+  const w = Number(width);
+  const h = Number(height);
+  if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+    const ratio = w / h;
+    if (ratio < 0.85) return "reel";
+    if (ratio <= 1.15) return "square";
+    return "video";
+  }
+  const exp = String(explicit || "").trim().toLowerCase();
+  if (exp === "reel" || exp === "short") return "reel";
+  if (exp === "square") return "square";
+  if (exp === "video") return "video";
+  if (
+    Array.isArray(platforms) &&
+    platforms.length > 0 &&
+    platforms.every((p) => p === "instagram" || p === "tiktok")
+  ) {
+    return "reel";
+  }
+  return "video";
+}
+
+export function thumbBoxClass(format, size = "md") {
+  if (size === "sm") {
+    if (format === "reel") return "h-12 w-7";
+    if (format === "square") return "h-10 w-10";
+    return "h-9 w-16";
+  }
+  if (format === "reel") return "h-16 w-9";
+  if (format === "square") return "h-12 w-12";
+  return "h-12 w-20";
+}
+
+export function FormatBadge({ format = "video", showRatio = false, light = false }) {
+  const key = VIDEO_FORMAT_META[format] ? format : "video";
+  const meta = VIDEO_FORMAT_META[key];
+  const Icon = key === "reel" ? Smartphone : key === "square" ? Square : Film;
+  const cls = light
+    ? "border-[#d7dbe3] bg-[#f4f5f8] text-[#4b5563]"
+    : "border-line bg-bg text-mute";
+  return (
+    <span
+      className={`inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] leading-none ${cls}`}
+      title={`${meta.fullLabel} (${meta.ratio})`}
+    >
+      <Icon size={10} aria-hidden="true" />
+      <span>{meta.label}</span>
+      {showRatio && <span className="opacity-70">{meta.ratio}</span>}
+    </span>
+  );
+}
+
+export function VideoTile({ size = "md", src = null, alt = "", format = null, width = null, height = null }) {
   const [broken, setBroken] = useState(false);
+  const [imgFormat, setImgFormat] = useState(null);
   useEffect(() => {
     setBroken(false);
+    setImgFormat(null);
   }, [src]);
-  const dims = size === "sm" ? "h-10 w-16 rounded-md" : "h-12 w-20 rounded-lg sm:h-[52px] sm:w-[88px]";
+
+  const hasExplicitDims = Number(width) > 0 && Number(height) > 0;
+  const effectiveFormat = hasExplicitDims
+    ? detectVideoFormat(width, height)
+    : format && VIDEO_FORMAT_META[format]
+    ? format
+    : imgFormat || "video";
+
+  const slotWidth = size === "sm" ? "w-16" : "w-20 sm:w-[88px]";
+  const frameDims =
+    size === "sm"
+      ? effectiveFormat === "reel"
+        ? "h-14 w-8 rounded-md"
+        : effectiveFormat === "square"
+        ? "h-11 w-11 rounded-md"
+        : "h-9 w-16 rounded-md"
+      : effectiveFormat === "reel"
+      ? "h-[64px] w-[36px] rounded-lg sm:h-[70px] sm:w-[40px]"
+      : effectiveFormat === "square"
+      ? "h-12 w-12 rounded-lg sm:h-[54px] sm:w-[54px]"
+      : "h-12 w-20 rounded-lg sm:h-[52px] sm:w-[88px]";
+
   return (
-    <div
-      className={`relative grid flex-none place-items-center overflow-hidden border border-line bg-[#181a20] text-mute transition-colors duration-150 group-hover:border-[#343742] group-hover:text-ink ${dims}`}
-    >
-      {src && !broken ? (
-        <img
-          src={src}
-          alt={alt}
-          loading="lazy"
-          onError={() => setBroken(true)}
-          className="h-full w-full object-cover"
-        />
-      ) : (
-        <Play size={size === "sm" ? 11 : 13} />
-      )}
+    <div className={`flex flex-none items-center justify-center ${slotWidth}`}>
+      <div
+        className={`relative grid place-items-center overflow-hidden border border-line bg-[#181a20] text-mute transition-colors duration-150 group-hover:border-[#343742] group-hover:text-ink ${frameDims}`}
+      >
+        {src && !broken ? (
+          <img
+            src={src}
+            alt={alt}
+            loading="lazy"
+            onLoad={(e) => {
+              if (!hasExplicitDims && !format) {
+                setImgFormat(detectVideoFormat(e.currentTarget.naturalWidth, e.currentTarget.naturalHeight));
+              }
+            }}
+            onError={() => setBroken(true)}
+            className="h-full w-full object-cover"
+          />
+        ) : (
+          <div className="flex flex-col items-center justify-center gap-0.5">
+            <Play size={size === "sm" ? 11 : 13} />
+            {size === "md" && effectiveFormat !== "video" && (
+              <span className="font-mono text-[8px] leading-none text-subtle">
+                {VIDEO_FORMAT_META[effectiveFormat].ratio}
+              </span>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
