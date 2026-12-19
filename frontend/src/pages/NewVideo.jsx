@@ -1,9 +1,27 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { AlertCircle, Camera, Check, FileVideo, HardDrive, ImagePlus, Loader2, Trash2, Upload } from "lucide-react";
+import {
+  AlertCircle,
+  ArrowDown,
+  ArrowUp,
+  Camera,
+  Check,
+  Eye,
+  FileText,
+  FileVideo,
+  Film,
+  HardDrive,
+  Image as ImageIcon,
+  ImagePlus,
+  Layers,
+  Link2,
+  Loader2,
+  Trash2,
+  Upload,
+} from "lucide-react";
 import { createPost } from "../api.js";
 import { useApp } from "../ctx.js";
-import { FB, FormatBadge, IG, PageHead, Play, TT, YT, detectVideoFormat, thumbBoxClass } from "../ui.jsx";
+import { FB, FormatBadge, IG, PageHead, Play, PostTypeBadge, TT, YT, detectVideoFormat, thumbBoxClass } from "../ui.jsx";
 import DrivePicker from "../components/DrivePicker.jsx";
 
 const p2 = (n) => String(n).padStart(2, "0");
@@ -11,6 +29,66 @@ const ALLOWED_EXT = [".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v"];
 const MAX_VIDEO_BYTES = 4 * 1024 ** 3;
 const ALLOWED_THUMB_EXT = [".jpg", ".jpeg", ".png", ".webp"];
 const MAX_THUMB_BYTES = 2 * 1024 * 1024;
+const ALLOWED_IMAGE_EXT = [".jpg", ".jpeg", ".png", ".webp"];
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const MAX_CAROUSEL_ITEMS = 10;
+
+const POST_TYPES = [
+  { id: "video", label: "Video / Reel", Icon: Film, hint: "All platforms" },
+  { id: "image", label: "Image", Icon: ImageIcon, hint: "FB & IG" },
+  { id: "carousel", label: "Carousel", Icon: Layers, hint: "FB & IG" },
+  { id: "text", label: "Text / Link", Icon: FileText, hint: "Facebook" },
+];
+
+const isPublishable = (acct) => Boolean(acct && acct.can_publish !== false);
+
+function MetaAccessPills({ acct, light = true }) {
+  if (!acct) return null;
+  const canPub = isPublishable(acct);
+  const fromBiz = acct.source === "business_portfolio";
+  const isPartial = acct.access_type === "partial";
+  return (
+    <span className="mt-1 flex flex-wrap items-center gap-1">
+      <span
+        className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium leading-none ${
+          canPub
+            ? light
+              ? "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200"
+              : "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
+            : light
+            ? "bg-amber-50 text-amber-800 ring-1 ring-amber-200"
+            : "bg-amber-500/15 text-amber-300 ring-1 ring-amber-500/30"
+        }`}
+      >
+        {!canPub && <Eye size={9} aria-hidden="true" />}
+        {canPub ? "Publish" : "View only"}
+      </span>
+      {fromBiz && (
+        <span
+          className={`inline-flex max-w-[140px] items-center truncate rounded px-1.5 py-0.5 text-[10px] leading-none ${
+            light
+              ? "bg-[#f1f3f7] text-[#4b5563] ring-1 ring-[#d7dbe3]"
+              : "bg-elev text-mute ring-1 ring-line"
+          }`}
+          title={acct.business_name || "Meta Business Portfolio"}
+        >
+          {acct.business_name || "Business Portfolio"}
+        </span>
+      )}
+      {isPartial && (
+        <span
+          className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] leading-none ${
+            light
+              ? "bg-[#f1f3f7] text-[#4b5563] ring-1 ring-[#d7dbe3]"
+              : "bg-elev text-mute ring-1 ring-line"
+          }`}
+        >
+          Partial
+        </span>
+      )}
+    </span>
+  );
+}
 
 function formatBytes(b) {
   if (!Number.isFinite(b) || b <= 0) return "";
@@ -32,7 +110,7 @@ function formatDuration(sec) {
   return `${m}:${p2(s)}`;
 }
 
-function PlatformToggle({ k, label, sub, icon, on, selected, onToggle, busy }) {
+function PlatformToggle({ k, label, sub, icon, on, selected, onToggle, busy, meta = null }) {
   return (
     <button
       type="button"
@@ -41,7 +119,7 @@ function PlatformToggle({ k, label, sub, icon, on, selected, onToggle, busy }) {
       aria-pressed={selected}
       className={`flex min-w-0 items-center gap-2.5 rounded-lg border p-3 text-left transition-colors duration-150 ${
         !on
-          ? "cursor-not-allowed border-[#e5e7eb] bg-[#f9fafb] opacity-50"
+          ? "cursor-not-allowed border-[#e5e7eb] bg-[#f9fafb] opacity-60"
           : selected
           ? "border-[#0f1014] bg-[#f8f9fb]"
           : "border-[#d7dbe3] bg-white hover:border-[#9aa1ae]"
@@ -51,6 +129,7 @@ function PlatformToggle({ k, label, sub, icon, on, selected, onToggle, busy }) {
       <span className="min-w-0 flex-1">
         <span className="block truncate text-[13px] font-medium text-[#0f1014]">{label}</span>
         <span className="block truncate text-[11px] text-[#666c78]">{sub}</span>
+        {meta}
       </span>
       <span
         className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${
@@ -85,6 +164,7 @@ export default function NewVideo() {
     date: initialDate.date,
     time: initialDate.time,
   });
+  const [postType, setPostType] = useState("video");
   const [sourceMode, setSourceMode] = useState("upload");
   const [file, setFile] = useState(null);
   const [driveFile, setDriveFile] = useState(null);
@@ -96,6 +176,14 @@ export default function NewVideo() {
   const [thumbPreviewUrl, setThumbPreviewUrl] = useState(null);
   const [thumbDims, setThumbDims] = useState(null);
   const [thumbDragOver, setThumbDragOver] = useState(false);
+  const [imageFile, setImageFile] = useState(null);
+  const [imagePreviewUrl, setImagePreviewUrl] = useState(null);
+  const [imageDims, setImageDims] = useState(null);
+  const [imageDragOver, setImageDragOver] = useState(false);
+  const [carouselItems, setCarouselItems] = useState([]);
+  const [carouselDragOver, setCarouselDragOver] = useState(false);
+  const [fbLink, setFbLink] = useState("");
+  const carouselRef = useRef([]);
   const videoRef = useRef(null);
   const ytChannels = useMemo(
     () => (user.yt_channels?.length ? user.yt_channels : user.yt_channel ? [user.yt_channel] : []),
@@ -106,16 +194,19 @@ export default function NewVideo() {
     [user.fb_pages, user.fb_page]
   );
   const igAccounts = useMemo(() => user.ig_accounts || [], [user.ig_accounts]);
-  const totalDestinations = ytChannels.length + fbPages.length + igAccounts.length + (user.tiktok ? 1 : 0);
+  const publishableFbPages = useMemo(() => fbPages.filter(isPublishable), [fbPages]);
+  const publishableIgAccounts = useMemo(() => igAccounts.filter(isPublishable), [igAccounts]);
+  const totalDestinations =
+    ytChannels.length + publishableFbPages.length + publishableIgAccounts.length + (user.tiktok ? 1 : 0);
 
   const [selectedYtIds, setSelectedYtIds] = useState(() =>
     totalDestinations === 1 && ytChannels.length === 1 ? [ytChannels[0].id] : []
   );
   const [selectedFbIds, setSelectedFbIds] = useState(() =>
-    totalDestinations === 1 && fbPages.length === 1 ? [fbPages[0].id] : []
+    totalDestinations === 1 && publishableFbPages.length === 1 ? [publishableFbPages[0].id] : []
   );
   const [selectedIgIds, setSelectedIgIds] = useState(() =>
-    totalDestinations === 1 && igAccounts.length === 1 ? [igAccounts[0].id] : []
+    totalDestinations === 1 && publishableIgAccounts.length === 1 ? [publishableIgAccounts[0].id] : []
   );
   const [igShareToFeed, setIgShareToFeed] = useState(true);
   const [tiktokOn, setTiktokOn] = useState(() => totalDestinations === 1 && Boolean(user.tiktok));
@@ -124,18 +215,25 @@ export default function NewVideo() {
   const [importingDrive, setImportingDrive] = useState(false);
   const [err, setErr] = useState("");
 
+  const carouselHasVideo = postType === "carousel" && carouselItems.some((it) => it.kind === "video");
+  const allowsYt = postType === "video";
+  const allowsTt = postType === "video";
+  const allowsIg = postType === "video" || postType === "image" || postType === "carousel";
+  const allowsFb = !carouselHasVideo;
+
   const selectedYts = useMemo(
-    () => ytChannels.filter((c) => selectedYtIds.includes(c.id)),
-    [ytChannels, selectedYtIds]
+    () => (allowsYt ? ytChannels.filter((c) => selectedYtIds.includes(c.id)) : []),
+    [allowsYt, ytChannels, selectedYtIds]
   );
   const selectedFbs = useMemo(
-    () => fbPages.filter((p) => selectedFbIds.includes(p.id)),
-    [fbPages, selectedFbIds]
+    () => (allowsFb ? publishableFbPages.filter((p) => selectedFbIds.includes(p.id)) : []),
+    [allowsFb, publishableFbPages, selectedFbIds]
   );
   const selectedIgs = useMemo(
-    () => igAccounts.filter((a) => selectedIgIds.includes(a.id)),
-    [igAccounts, selectedIgIds]
+    () => (allowsIg ? publishableIgAccounts.filter((a) => selectedIgIds.includes(a.id)) : []),
+    [allowsIg, publishableIgAccounts, selectedIgIds]
   );
+  const effectiveTiktokOn = allowsTt && tiktokOn;
 
   useEffect(() => {
     if (!file) {
@@ -159,6 +257,36 @@ export default function NewVideo() {
     setThumbPreviewUrl(url);
     return () => URL.revokeObjectURL(url);
   }, [thumbFile]);
+
+  useEffect(() => {
+    if (!imageFile) {
+      setImagePreviewUrl(null);
+      setImageDims(null);
+      return;
+    }
+    const url = URL.createObjectURL(imageFile);
+    setImagePreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [imageFile]);
+
+  useEffect(() => {
+    carouselRef.current = carouselItems;
+  }, [carouselItems]);
+
+  useEffect(() => {
+    return () => {
+      carouselRef.current.forEach((it) => {
+        if (it?.url) URL.revokeObjectURL(it.url);
+      });
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!allowsYt && selectedYtIds.length > 0) setSelectedYtIds([]);
+    if (!allowsTt && tiktokOn) setTiktokOn(false);
+    if (!allowsIg && selectedIgIds.length > 0) setSelectedIgIds([]);
+    if (!allowsFb && selectedFbIds.length > 0) setSelectedFbIds([]);
+  }, [allowsYt, allowsTt, allowsIg, allowsFb, selectedYtIds.length, tiktokOn, selectedIgIds.length, selectedFbIds.length]);
 
   const setField = (k) => (e) => setF((prev) => ({ ...prev, [k]: e.target.value }));
   const toggleYtId = (id) =>
@@ -277,6 +405,99 @@ export default function NewVideo() {
     setF((prev) => ({ ...prev, date: formatDateInput(d), time: formatTimeInput(d) }));
   };
 
+  const acceptImage = (img) => {
+    if (!img) return;
+    const dot = img.name.lastIndexOf(".");
+    const ext = dot >= 0 ? img.name.slice(dot).toLowerCase() : "";
+    if (!ALLOWED_IMAGE_EXT.includes(ext)) {
+      setErr("Unsupported image format. Choose JPG, PNG, or WEBP.");
+      return;
+    }
+    if (img.size > MAX_IMAGE_BYTES) {
+      setErr("Image must be 8 MB or smaller.");
+      return;
+    }
+    if (img.size === 0) {
+      setErr("That file is empty.");
+      return;
+    }
+    setErr("");
+    setImageFile(img);
+    if (!f.title.trim()) {
+      setF((prev) => ({ ...prev, title: img.name.replace(/\.[^.]+$/, "").slice(0, 100) }));
+    }
+  };
+
+  const acceptCarouselFiles = (fileList) => {
+    const incoming = Array.from(fileList || []);
+    if (!incoming.length) return;
+    const room = MAX_CAROUSEL_ITEMS - carouselItems.length;
+    if (room <= 0) {
+      setErr(`Carousels support up to ${MAX_CAROUSEL_ITEMS} items.`);
+      return;
+    }
+    const next = [];
+    let rejected = "";
+    for (const item of incoming.slice(0, room)) {
+      const dot = item.name.lastIndexOf(".");
+      const ext = dot >= 0 ? item.name.slice(dot).toLowerCase() : "";
+      const isImg = ALLOWED_IMAGE_EXT.includes(ext);
+      const isVid = ALLOWED_EXT.includes(ext);
+      if (!isImg && !isVid) {
+        rejected = "Carousel items must be JPG, PNG, WEBP, MP4, MOV, AVI, MKV, WEBM, or M4V.";
+        continue;
+      }
+      if (item.size === 0) {
+        rejected = "Skipped an empty file.";
+        continue;
+      }
+      if (isImg && item.size > MAX_IMAGE_BYTES) {
+        rejected = "Carousel images must be 8 MB or smaller.";
+        continue;
+      }
+      if (isVid && item.size > MAX_VIDEO_BYTES) {
+        rejected = "Carousel videos must be 4 GB or smaller.";
+        continue;
+      }
+      next.push({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        file: item,
+        kind: isVid ? "video" : "image",
+        url: URL.createObjectURL(item),
+      });
+    }
+    if (next.length > 0) {
+      setCarouselItems((prev) => [...prev, ...next]);
+      if (!f.title.trim()) {
+        setF((prev) => ({ ...prev, title: next[0].file.name.replace(/\.[^.]+$/, "").slice(0, 100) }));
+      }
+    }
+    if (incoming.length > room) {
+      setErr(`Only the first ${room} file(s) were added (max ${MAX_CAROUSEL_ITEMS} items).`);
+    } else {
+      setErr(rejected);
+    }
+  };
+
+  const moveCarouselItem = (idx, dir) => {
+    setCarouselItems((prev) => {
+      const target = idx + dir;
+      if (target < 0 || target >= prev.length) return prev;
+      const copy = [...prev];
+      const [moved] = copy.splice(idx, 1);
+      copy.splice(target, 0, moved);
+      return copy;
+    });
+  };
+
+  const removeCarouselItem = (idx) => {
+    setCarouselItems((prev) => {
+      const item = prev[idx];
+      if (item?.url) URL.revokeObjectURL(item.url);
+      return prev.filter((_, i) => i !== idx);
+    });
+  };
+
   const submit = async (e) => {
     e.preventDefault();
     setErr("");
@@ -284,50 +505,78 @@ export default function NewVideo() {
     if (selectedYts.length > 0) platforms.push("youtube");
     if (selectedFbs.length > 0) platforms.push("facebook");
     if (selectedIgs.length > 0) platforms.push("instagram");
-    if (tiktokOn) platforms.push("tiktok");
+    if (effectiveTiktokOn) platforms.push("tiktok");
 
-    if (sourceMode === "upload" && !file) return setErr("Choose a video file to upload.");
-    if (sourceMode === "drive" && !driveFile) return setErr("Select a video from Google Drive.");
-    if (!f.title.trim()) return setErr("Add a title for your video.");
-    if (!platforms.length) return setErr("Pick at least one destination channel, Page, or account.");
+    if (postType === "video") {
+      if (sourceMode === "upload" && !file) return setErr("Choose a video file to upload.");
+      if (sourceMode === "drive" && !driveFile) return setErr("Select a video from Google Drive.");
+    } else if (postType === "image") {
+      if (!imageFile) return setErr("Choose an image to upload.");
+    } else if (postType === "carousel") {
+      if (carouselItems.length < 2) return setErr("Add at least 2 items for a carousel post.");
+      if (carouselItems.length > MAX_CAROUSEL_ITEMS) return setErr(`Carousels support up to ${MAX_CAROUSEL_ITEMS} items.`);
+      if (carouselHasVideo && selectedFbs.length > 0) {
+        return setErr("Facebook multi-photo carousels support images only. Remove videos or uncheck Facebook.");
+      }
+    } else if (postType === "text") {
+      if (!f.description.trim() && !fbLink.trim()) {
+        return setErr("Write a post message or add a link for your Facebook text post.");
+      }
+    }
+    if (!f.title.trim()) return setErr("Add a title for your post.");
+    if (!platforms.length) return setErr("Pick at least one compatible destination with publishing access.");
     if (!valid) return setErr("Pick a valid publish date and time.");
 
     const fd = new FormData();
-    if (sourceMode === "upload") {
-      fd.append("video", file);
-    } else {
-      fd.append("drive_file_id", driveFile.id);
+    fd.append("post_type", postType);
+    if (postType === "video") {
+      if (sourceMode === "upload") {
+        fd.append("video", file);
+      } else {
+        fd.append("drive_file_id", driveFile.id);
+      }
+      if (thumbFile) {
+        fd.append("thumbnail", thumbFile);
+      }
+      if (activeWidth && activeHeight) {
+        fd.append("video_width", String(activeWidth));
+        fd.append("video_height", String(activeHeight));
+      }
+      if (activeDuration) {
+        fd.append("duration_sec", String(Math.round(activeDuration)));
+      }
+      fd.append("video_format", activeFormat);
+    } else if (postType === "image") {
+      fd.append("image", imageFile);
+      if (imageDims?.width && imageDims?.height) {
+        fd.append("video_width", String(imageDims.width));
+        fd.append("video_height", String(imageDims.height));
+      }
+    } else if (postType === "carousel") {
+      carouselItems.forEach((it) => fd.append("media", it.file));
+    } else if (postType === "text" && fbLink.trim()) {
+      fd.append("fb_link", fbLink.trim());
     }
-    if (thumbFile) {
-      fd.append("thumbnail", thumbFile);
-    }
-    if (activeWidth && activeHeight) {
-      fd.append("video_width", String(activeWidth));
-      fd.append("video_height", String(activeHeight));
-    }
-    if (activeDuration) {
-      fd.append("duration_sec", String(Math.round(activeDuration)));
-    }
-    fd.append("video_format", activeFormat);
     fd.append("title", f.title.trim());
     fd.append("description", f.description);
     platforms.forEach((p) => fd.append("platforms", p));
     selectedYts.forEach((c) => fd.append("yt_channel_ids", c.id));
     selectedFbs.forEach((p) => fd.append("fb_page_ids", p.id));
     selectedIgs.forEach((a) => fd.append("ig_account_ids", a.id));
-    if (selectedIgs.length > 0) {
+    if (selectedIgs.length > 0 && postType === "video") {
       fd.append("ig_share_to_feed", igShareToFeed ? "true" : "false");
     }
-    if (tiktokOn) {
+    if (effectiveTiktokOn) {
       fd.append("tiktok_privacy", tiktokPrivacy);
     }
     fd.append("publish_at_utc", when.toISOString());
 
-    if (sourceMode === "upload") setPct(0);
+    const isUploading = postType !== "text" && !(postType === "video" && sourceMode === "drive");
+    if (isUploading) setPct(0);
     else setImportingDrive(true);
 
     try {
-      await createPost(fd, sourceMode === "upload" ? setPct : null);
+      await createPost(fd, isUploading ? setPct : null);
       await loadPosts();
       toast(`Scheduled "${f.title.trim()}".`);
       nav("/");
@@ -339,15 +588,22 @@ export default function NewVideo() {
   };
 
   const fileExt = file ? file.name.split(".").pop()?.toUpperCase() : "";
-  const selectedTotal = selectedYts.length + selectedFbs.length + selectedIgs.length + (tiktokOn ? 1 : 0);
+  const selectedTotal = selectedYts.length + selectedFbs.length + selectedIgs.length + (effectiveTiktokOn ? 1 : 0);
   const selectedPlatforms = useMemo(() => {
     const out = [];
     if (selectedYts.length > 0) out.push("youtube");
     if (selectedFbs.length > 0) out.push("facebook");
     if (selectedIgs.length > 0) out.push("instagram");
-    if (tiktokOn) out.push("tiktok");
+    if (effectiveTiktokOn) out.push("tiktok");
     return out;
-  }, [selectedYts.length, selectedFbs.length, selectedIgs.length, tiktokOn]);
+  }, [selectedYts.length, selectedFbs.length, selectedIgs.length, effectiveTiktokOn]);
+  const isHttpOrigin = typeof window !== "undefined" && window.location.protocol !== "https:";
+  const carouselTotalBytes = useMemo(
+    () => carouselItems.reduce((acc, it) => acc + (it.file?.size || 0), 0),
+    [carouselItems]
+  );
+  const activeUploadBytes =
+    postType === "video" ? file?.size || 0 : postType === "image" ? imageFile?.size || 0 : carouselTotalBytes;
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const inPast = valid && when.getTime() < Date.now() - 60000;
   const activeDuration = sourceMode === "upload" ? duration : driveFile?.duration_sec || null;
@@ -372,9 +628,9 @@ export default function NewVideo() {
 
       <div className="order-1 min-w-0 lg:col-span-5 lg:col-start-1 lg:row-start-1">
         <PageHead
-          eyebrow="New video"
-          title="Schedule a video"
-          sub="Upload a local file or import directly from Google Drive, then choose when it goes live."
+          eyebrow="New post"
+          title="Schedule a post"
+          sub="Schedule videos, Reels, images, carousels, or Facebook text and link posts across your connected accounts."
         />
       </div>
 
@@ -383,10 +639,11 @@ export default function NewVideo() {
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <span className="eyebrow">Preview</span>
-              <FormatBadge format={activeFormat} showRatio />
+              <PostTypeBadge postType={postType} videoFormat={activeFormat} mediaCount={carouselItems.length} />
+              {postType === "video" && <FormatBadge format={activeFormat} showRatio />}
             </div>
             <div className="flex items-center gap-2">
-              {sourceMode === "upload" && previewUrl && duration && !busy && (
+              {postType === "video" && sourceMode === "upload" && previewUrl && duration && !busy && (
                 <button
                   type="button"
                   onClick={captureVideoFrame}
@@ -396,84 +653,151 @@ export default function NewVideo() {
                   Capture frame
                 </button>
               )}
-              {activeDuration && (
+              {postType === "video" && activeDuration && (
                 <span className="font-mono text-[11px] text-mute">{formatDuration(activeDuration)}</span>
               )}
             </div>
           </div>
 
-          <div
-            className={
-              activeFormat === "video"
-                ? ""
-                : "rounded-lg border border-line bg-[#0a0b0e] px-3 py-3"
-            }
-          >
-            {sourceMode === "upload" && previewUrl ? (
-              <div className={`overflow-hidden rounded-lg border border-line bg-black ${previewFrameCls}`}>
-                <video
-                  ref={videoRef}
-                  src={previewUrl}
-                  poster={thumbPreviewUrl || undefined}
-                  controls
-                  onLoadedMetadata={(e) => {
-                    const el = e.currentTarget;
-                    setDuration(el.duration);
-                    if (el.videoWidth && el.videoHeight) {
-                      setVideoDims({ width: el.videoWidth, height: el.videoHeight });
-                    }
-                  }}
-                  className="h-full w-full object-contain"
-                />
-              </div>
-            ) : thumbPreviewUrl ? (
-              <div className={`relative overflow-hidden rounded-lg border border-line bg-black ${previewFrameCls}`}>
+          {postType === "image" ? (
+            imagePreviewUrl ? (
+              <div className="overflow-hidden rounded-lg border border-line bg-black">
                 <img
-                  src={thumbPreviewUrl}
-                  alt="Custom thumbnail preview"
+                  src={imagePreviewUrl}
+                  alt="Post preview"
                   onLoad={(e) =>
-                    setThumbDims({ width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight })
+                    setImageDims({ width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight })
                   }
-                  className="h-full w-full object-cover"
+                  className="mx-auto max-h-[340px] w-full object-contain"
                 />
-                <span className="absolute bottom-2 left-2 inline-flex items-center gap-1 rounded bg-black/75 px-2 py-0.5 font-mono text-[10px] text-white">
-                  <ImagePlus size={11} /> Custom thumbnail
-                </span>
-              </div>
-            ) : sourceMode === "drive" && driveFile?.thumbnail ? (
-              <div className={`relative overflow-hidden rounded-lg border border-line bg-black ${previewFrameCls}`}>
-                <img
-                  src={driveFile.thumbnail}
-                  alt={driveFile.name}
-                  referrerPolicy="no-referrer"
-                  className="h-full w-full object-cover"
-                />
-                <span className="absolute bottom-2 left-2 inline-flex items-center gap-1 rounded bg-black/75 px-2 py-0.5 font-mono text-[10px] text-white">
-                  <HardDrive size={11} /> Google Drive
-                </span>
               </div>
             ) : (
-              <div
-                className={`grid place-items-center rounded-lg border border-line bg-[#16181e] text-subtle ${previewFrameCls}`}
-              >
+              <div className="grid aspect-square max-h-[260px] w-full place-items-center rounded-lg border border-line bg-[#16181e] text-subtle">
                 <div className="flex flex-col items-center gap-2 px-4 text-center">
-                  {sourceMode === "drive" && driveFile ? (
-                    <>
-                      <HardDrive size={18} className="text-ink" />
-                      <span className="max-w-[200px] truncate text-xs text-mute">{driveFile.name}</span>
-                    </>
-                  ) : (
-                    <>
-                      <Play size={18} />
-                      <span className="text-xs">No video selected</span>
-                    </>
-                  )}
+                  <ImageIcon size={20} />
+                  <span className="text-xs">No image selected</span>
                 </div>
               </div>
-            )}
-          </div>
+            )
+          ) : postType === "carousel" ? (
+            carouselItems.length > 0 ? (
+              <div className="grid grid-cols-3 gap-2 rounded-lg border border-line bg-[#0a0b0e] p-2.5">
+                {carouselItems.map((it, idx) => (
+                  <div key={it.id} className="relative aspect-square overflow-hidden rounded border border-line bg-black">
+                    {it.kind === "video" ? (
+                      <video src={it.url} muted className="h-full w-full object-cover" />
+                    ) : (
+                      <img src={it.url} alt={`Slide ${idx + 1}`} className="h-full w-full object-cover" />
+                    )}
+                    <span className="absolute left-1 top-1 rounded bg-black/75 px-1 font-mono text-[9px] text-white">
+                      {idx + 1}
+                    </span>
+                    {it.kind === "video" && (
+                      <span className="absolute bottom-1 right-1 rounded bg-black/75 px-1 font-mono text-[9px] text-white">
+                        VID
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="grid aspect-square max-h-[260px] w-full place-items-center rounded-lg border border-line bg-[#16181e] text-subtle">
+                <div className="flex flex-col items-center gap-2 px-4 text-center">
+                  <Layers size={20} />
+                  <span className="text-xs">Add 2–10 images or videos</span>
+                </div>
+              </div>
+            )
+          ) : postType === "text" ? (
+            <div className="rounded-lg border border-line bg-[#16181e] p-4 text-sm text-ink">
+              <div className="flex items-center gap-2 text-xs text-mute">
+                <FileText size={14} />
+                <span>Facebook text post</span>
+              </div>
+              <p className="mt-2.5 whitespace-pre-wrap break-words text-[13px] leading-relaxed text-ink/90">
+                {f.description.trim() || "Write your post message to preview it here."}
+              </p>
+              {fbLink.trim() && (
+                <div className="mt-3 flex items-center gap-1.5 rounded border border-line bg-bg px-2.5 py-2 font-mono text-[11px] text-accent">
+                  <Link2 size={12} className="shrink-0" />
+                  <span className="truncate">{fbLink.trim()}</span>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div
+              className={
+                activeFormat === "video"
+                  ? ""
+                  : "rounded-lg border border-line bg-[#0a0b0e] px-3 py-3"
+              }
+            >
+              {sourceMode === "upload" && previewUrl ? (
+                <div className={`overflow-hidden rounded-lg border border-line bg-black ${previewFrameCls}`}>
+                  <video
+                    ref={videoRef}
+                    src={previewUrl}
+                    poster={thumbPreviewUrl || undefined}
+                    controls
+                    onLoadedMetadata={(e) => {
+                      const el = e.currentTarget;
+                      setDuration(el.duration);
+                      if (el.videoWidth && el.videoHeight) {
+                        setVideoDims({ width: el.videoWidth, height: el.videoHeight });
+                      }
+                    }}
+                    className="h-full w-full object-contain"
+                  />
+                </div>
+              ) : thumbPreviewUrl ? (
+                <div className={`relative overflow-hidden rounded-lg border border-line bg-black ${previewFrameCls}`}>
+                  <img
+                    src={thumbPreviewUrl}
+                    alt="Custom thumbnail preview"
+                    onLoad={(e) =>
+                      setThumbDims({ width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight })
+                    }
+                    className="h-full w-full object-cover"
+                  />
+                  <span className="absolute bottom-2 left-2 inline-flex items-center gap-1 rounded bg-black/75 px-2 py-0.5 font-mono text-[10px] text-white">
+                    <ImagePlus size={11} /> Custom thumbnail
+                  </span>
+                </div>
+              ) : sourceMode === "drive" && driveFile?.thumbnail ? (
+                <div className={`relative overflow-hidden rounded-lg border border-line bg-black ${previewFrameCls}`}>
+                  <img
+                    src={driveFile.thumbnail}
+                    alt={driveFile.name}
+                    referrerPolicy="no-referrer"
+                    className="h-full w-full object-cover"
+                  />
+                  <span className="absolute bottom-2 left-2 inline-flex items-center gap-1 rounded bg-black/75 px-2 py-0.5 font-mono text-[10px] text-white">
+                    <HardDrive size={11} /> Google Drive
+                  </span>
+                </div>
+              ) : (
+                <div
+                  className={`grid place-items-center rounded-lg border border-line bg-[#16181e] text-subtle ${previewFrameCls}`}
+                >
+                  <div className="flex flex-col items-center gap-2 px-4 text-center">
+                    {sourceMode === "drive" && driveFile ? (
+                      <>
+                        <HardDrive size={18} className="text-ink" />
+                        <span className="max-w-[200px] truncate text-xs text-mute">{driveFile.name}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Play size={18} />
+                        <span className="text-xs">No video selected</span>
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
-          {sourceMode === "upload" && previewUrl && thumbPreviewUrl && (
+          {postType === "video" && sourceMode === "upload" && previewUrl && thumbPreviewUrl && (
             <div className="mt-3 flex items-center gap-2.5 rounded-lg border border-line bg-bg px-2.5 py-2">
               <img
                 src={thumbPreviewUrl}
@@ -492,7 +816,7 @@ export default function NewVideo() {
 
           <div className="mt-4">
             <div className="break-words text-sm font-medium text-ink">
-              {f.title.trim() || "Untitled video"}
+              {f.title.trim() || "Untitled post"}
             </div>
             {f.description.trim() && (
               <p className="mt-1 line-clamp-2 break-words text-xs leading-relaxed text-mute">
@@ -525,7 +849,7 @@ export default function NewVideo() {
                     </span>
                   </span>
                 ))}
-                {tiktokOn && (
+                {effectiveTiktokOn && (
                   <span className="inline-flex items-center gap-1.5 text-ink">
                     <TT s={13} /> TikTok
                   </span>
@@ -561,6 +885,240 @@ export default function NewVideo() {
             className="light-card relative z-10 mx-auto w-full rounded-2xl bg-white p-5 shadow-[0_24px_60px_-15px_rgba(0,0,0,0.45)] sm:p-7 md:p-8"
           >
 
+            <div className="mb-5">
+              <span className="lbl mb-2">Post type*</span>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                {POST_TYPES.map(({ id, label, Icon, hint }) => {
+                  const active = postType === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        setPostType(id);
+                        setErr("");
+                      }}
+                      aria-pressed={active}
+                      className={`flex flex-col items-start gap-1 rounded-lg border px-3 py-2.5 text-left transition-colors ${
+                        active
+                          ? "border-[#0f1014] bg-[#0f1014] text-white"
+                          : "border-[#d7dbe3] bg-[#f8f9fb] text-[#0f1014] hover:border-[#9aa1ae]"
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-1.5 text-xs font-medium">
+                        <Icon size={13} aria-hidden="true" />
+                        {label}
+                      </span>
+                      <span className={`font-mono text-[10px] ${active ? "text-white/70" : "text-[#666c78]"}`}>
+                        {hint}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {postType === "image" && (
+              <div>
+                <span className="lbl mb-2">Image*</span>
+                {!imageFile ? (
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      if (!busy) setImageDragOver(true);
+                    }}
+                    onDragLeave={() => setImageDragOver(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setImageDragOver(false);
+                      if (!busy && e.dataTransfer.files?.[0]) acceptImage(e.dataTransfer.files[0]);
+                    }}
+                    className={`relative flex flex-col items-center justify-center rounded-lg border border-dashed px-4 py-7 text-center transition-colors duration-150 ${
+                      imageDragOver
+                        ? "border-[#0f1014] bg-[#f3f5f8]"
+                        : "border-[#cbd2dd] bg-[#f9fafb] hover:border-[#666c78]"
+                    }`}
+                  >
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      aria-label="Image file"
+                      disabled={busy}
+                      onChange={(e) => {
+                        acceptImage(e.target.files?.[0]);
+                        e.target.value = "";
+                      }}
+                      className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                    />
+                    <ImageIcon size={18} className="text-[#4b5563]" />
+                    <p className="mt-2.5 text-[13px] font-medium text-[#0f1014]">
+                      {imageDragOver ? "Release to attach image" : "Drop your image here, or browse"}
+                    </p>
+                    <p className="mt-0.5 font-mono text-[11px] text-[#666c78]">
+                      JPG, PNG, WEBP · 8 MB max · Facebook &amp; Instagram
+                    </p>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-3 rounded-lg border border-[#d7dbe3] bg-[#f8f9fb] p-3">
+                    {imagePreviewUrl && (
+                      <img
+                        src={imagePreviewUrl}
+                        alt={imageFile.name}
+                        className="h-12 w-12 shrink-0 rounded border border-[#d7dbe3] object-cover"
+                      />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[13px] font-medium text-[#0f1014]">{imageFile.name}</div>
+                      <div className="mt-0.5 font-mono text-[11px] text-[#666c78]">
+                        {formatBytes(imageFile.size)}
+                        {imageDims ? ` · ${imageDims.width}×${imageDims.height}` : ""}
+                      </div>
+                    </div>
+                    {!busy && (
+                      <button
+                        type="button"
+                        onClick={() => setImageFile(null)}
+                        aria-label="Remove image"
+                        className="rounded p-1.5 text-[#666c78] transition-colors hover:bg-red-50 hover:text-red-600"
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {postType === "carousel" && (
+              <div>
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <span className="lbl mb-0">Carousel media* ({carouselItems.length}/{MAX_CAROUSEL_ITEMS})</span>
+                  <span className="font-mono text-[10px] text-[#666c78]">2–10 items · JPG, PNG, WEBP, MP4, MOV</span>
+                </div>
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    if (!busy) setCarouselDragOver(true);
+                  }}
+                  onDragLeave={() => setCarouselDragOver(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setCarouselDragOver(false);
+                    if (!busy && e.dataTransfer.files?.length) acceptCarouselFiles(e.dataTransfer.files);
+                  }}
+                  className={`relative flex flex-col items-center justify-center rounded-lg border border-dashed px-4 py-5 text-center transition-colors duration-150 ${
+                    carouselDragOver
+                      ? "border-[#0f1014] bg-[#f3f5f8]"
+                      : "border-[#cbd2dd] bg-[#f9fafb] hover:border-[#666c78]"
+                  }`}
+                >
+                  <input
+                    type="file"
+                    multiple
+                    accept="image/jpeg,image/png,image/webp,video/*"
+                    aria-label="Carousel media files"
+                    disabled={busy || carouselItems.length >= MAX_CAROUSEL_ITEMS}
+                    onChange={(e) => {
+                      acceptCarouselFiles(e.target.files);
+                      e.target.value = "";
+                    }}
+                    className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                  />
+                  <Layers size={17} className="text-[#4b5563]" />
+                  <p className="mt-2 text-[13px] font-medium text-[#0f1014]">
+                    {carouselItems.length >= MAX_CAROUSEL_ITEMS
+                      ? "Maximum 10 items added"
+                      : "Drop images or videos here, or browse"}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-[#666c78]">
+                    Images post to Facebook &amp; Instagram. Mixed image/video carousels post to Instagram only.
+                  </p>
+                </div>
+
+                {carouselItems.length > 0 && (
+                  <div className="mt-3 space-y-2">
+                    {carouselItems.map((it, idx) => (
+                      <div
+                        key={it.id}
+                        className="flex items-center gap-2.5 rounded-lg border border-[#d7dbe3] bg-[#f8f9fb] p-2"
+                      >
+                        <span className="w-5 shrink-0 text-center font-mono text-[11px] text-[#666c78]">
+                          {idx + 1}
+                        </span>
+                        {it.kind === "video" ? (
+                          <video src={it.url} muted className="h-10 w-10 shrink-0 rounded border border-[#d7dbe3] bg-black object-cover" />
+                        ) : (
+                          <img src={it.url} alt={it.file.name} className="h-10 w-10 shrink-0 rounded border border-[#d7dbe3] object-cover" />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-xs font-medium text-[#0f1014]">{it.file.name}</div>
+                          <div className="font-mono text-[10px] text-[#666c78]">
+                            {it.kind === "video" ? "Video" : "Image"} · {formatBytes(it.file.size)}
+                          </div>
+                        </div>
+                        {!busy && (
+                          <div className="flex shrink-0 items-center gap-0.5">
+                            <button
+                              type="button"
+                              onClick={() => moveCarouselItem(idx, -1)}
+                              disabled={idx === 0}
+                              aria-label="Move item up"
+                              className="rounded p-1 text-[#666c78] hover:bg-white hover:text-[#0f1014] disabled:opacity-30"
+                            >
+                              <ArrowUp size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => moveCarouselItem(idx, 1)}
+                              disabled={idx === carouselItems.length - 1}
+                              aria-label="Move item down"
+                              className="rounded p-1 text-[#666c78] hover:bg-white hover:text-[#0f1014] disabled:opacity-30"
+                            >
+                              <ArrowDown size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => removeCarouselItem(idx)}
+                              aria-label="Remove carousel item"
+                              className="rounded p-1 text-[#666c78] hover:bg-red-50 hover:text-red-600"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {postType === "text" && (
+              <div>
+                <label className="lbl" htmlFor="fb-link">
+                  Link URL (optional)
+                </label>
+                <div className="relative">
+                  <Link2 size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#666c78]" />
+                  <input
+                    id="fb-link"
+                    type="url"
+                    className="inp pl-9"
+                    value={fbLink}
+                    onChange={(e) => setFbLink(e.target.value)}
+                    disabled={busy}
+                    placeholder="https://example.com/article"
+                  />
+                </div>
+                <p className="mt-1.5 text-[11px] text-[#666c78]">
+                  Text and link posts publish to Facebook Pages only. Write your post message in the description below.
+                </p>
+              </div>
+            )}
+
+            {postType === "video" && (
+            <>
             <div>
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <span className="lbl mb-0">Video source*</span>
@@ -775,6 +1333,8 @@ export default function NewVideo() {
                 </div>
               )}
             </div>
+            </>
+            )}
 
             <div className="mt-5 space-y-4">
               <div>
@@ -792,13 +1352,13 @@ export default function NewVideo() {
                   maxLength={100}
                   required
                   disabled={busy}
-                  placeholder="Episode 4 — Behind the scenes"
+                  placeholder={postType === "video" ? "Episode 4 — Behind the scenes" : "Spring launch update"}
                 />
               </div>
 
               <div>
                 <label className="lbl" htmlFor="d">
-                  Description
+                  {postType === "text" ? "Post message" : "Description / Caption"}
                 </label>
                 <textarea
                   id="d"
@@ -808,7 +1368,7 @@ export default function NewVideo() {
                   onChange={setField("description")}
                   disabled={busy}
                   maxLength={5000}
-                  placeholder="Optional video description…"
+                  placeholder={postType === "text" ? "What would you like to share on Facebook?" : "Optional caption or description…"}
                 />
               </div>
             </div>
@@ -827,7 +1387,7 @@ export default function NewVideo() {
 
               <div className="space-y-3">
 
-                {ytChannels.length > 1 && (
+                {ytChannels.length > 1 && allowsYt && (
                   <div className="rounded-lg border border-[#d7dbe3] bg-[#f8f9fb] p-3">
                     <div className="mb-2 flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0f1014]">
@@ -908,37 +1468,49 @@ export default function NewVideo() {
                       <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0f1014]">
                         <FB s={14} />
                         Facebook Pages
-                        {selectedFbs.length > 0 && (
-                          <span className="font-mono text-[11px] text-[#666c78]">
-                            ({selectedFbs.length}/{fbPages.length})
-                          </span>
-                        )}
+                        <span className="font-mono text-[11px] text-[#666c78]">
+                          ({selectedFbs.length}/{publishableFbPages.length} publishable)
+                        </span>
                       </span>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() =>
-                          setSelectedFbIds(
-                            selectedFbs.length === fbPages.length ? [] : fbPages.map((p) => p.id)
-                          )
-                        }
-                        className="text-[11px] font-medium text-[#4b5563] underline underline-offset-2 hover:text-[#0f1014]"
-                      >
-                        {selectedFbs.length === fbPages.length ? "Clear" : "Select all"}
-                      </button>
+                      {allowsFb && publishableFbPages.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            setSelectedFbIds(
+                              selectedFbs.length === publishableFbPages.length
+                                ? []
+                                : publishableFbPages.map((p) => p.id)
+                            )
+                          }
+                          className="text-[11px] font-medium text-[#4b5563] underline underline-offset-2 hover:text-[#0f1014]"
+                        >
+                          {selectedFbs.length === publishableFbPages.length ? "Clear" : "Select all"}
+                        </button>
+                      )}
                     </div>
+                    {carouselHasVideo && (
+                      <p className="mb-2 text-[11px] text-amber-800">
+                        Facebook multi-photo carousels support images only. Remove videos from this carousel to enable Facebook.
+                      </p>
+                    )}
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                       {fbPages.map((pg) => {
-                        const checked = selectedFbIds.includes(pg.id);
+                        const canPub = isPublishable(pg);
+                        const disabled = busy || !allowsFb || !canPub;
+                        const checked = allowsFb && canPub && selectedFbIds.includes(pg.id);
                         return (
                           <button
                             key={pg.id}
                             type="button"
-                            disabled={busy}
+                            disabled={disabled}
                             onClick={() => toggleFbId(pg.id)}
                             aria-pressed={checked}
+                            title={!canPub ? "Viewing access only — ask a Business admin for Create Content" : undefined}
                             className={`flex min-w-0 items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-colors duration-150 ${
-                              checked
+                              !allowsFb || !canPub
+                                ? "cursor-not-allowed border-[#e5e7eb] bg-[#f3f4f6] opacity-70"
+                                : checked
                                 ? "border-[#0f1014] bg-white"
                                 : "border-[#d7dbe3] bg-white/70 hover:border-[#9aa1ae]"
                             }`}
@@ -960,6 +1532,7 @@ export default function NewVideo() {
                               {pg.category && (
                                 <span className="block truncate text-[10px] text-[#666c78]">{pg.category}</span>
                               )}
+                              <MetaAccessPills acct={pg} light />
                             </span>
                             <span
                               className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${
@@ -977,43 +1550,50 @@ export default function NewVideo() {
                   </div>
                 )}
 
-                {igAccounts.length > 1 && (
+                {igAccounts.length > 1 && allowsIg && (
                   <div className="rounded-lg border border-[#d7dbe3] bg-[#f8f9fb] p-3">
                     <div className="mb-2 flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0f1014]">
                         <IG s={14} />
                         Instagram accounts
-                        {selectedIgs.length > 0 && (
-                          <span className="font-mono text-[11px] text-[#666c78]">
-                            ({selectedIgs.length}/{igAccounts.length})
-                          </span>
-                        )}
+                        <span className="font-mono text-[11px] text-[#666c78]">
+                          ({selectedIgs.length}/{publishableIgAccounts.length} publishable)
+                        </span>
                       </span>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() =>
-                          setSelectedIgIds(
-                            selectedIgs.length === igAccounts.length ? [] : igAccounts.map((a) => a.id)
-                          )
-                        }
-                        className="text-[11px] font-medium text-[#4b5563] underline underline-offset-2 hover:text-[#0f1014]"
-                      >
-                        {selectedIgs.length === igAccounts.length ? "Clear" : "Select all"}
-                      </button>
+                      {publishableIgAccounts.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            setSelectedIgIds(
+                              selectedIgs.length === publishableIgAccounts.length
+                                ? []
+                                : publishableIgAccounts.map((a) => a.id)
+                            )
+                          }
+                          className="text-[11px] font-medium text-[#4b5563] underline underline-offset-2 hover:text-[#0f1014]"
+                        >
+                          {selectedIgs.length === publishableIgAccounts.length ? "Clear" : "Select all"}
+                        </button>
+                      )}
                     </div>
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                       {igAccounts.map((acct) => {
-                        const checked = selectedIgIds.includes(acct.id);
+                        const canPub = isPublishable(acct);
+                        const disabled = busy || !canPub;
+                        const checked = canPub && selectedIgIds.includes(acct.id);
                         return (
                           <button
                             key={acct.id}
                             type="button"
-                            disabled={busy}
+                            disabled={disabled}
                             onClick={() => toggleIgId(acct.id)}
                             aria-pressed={checked}
+                            title={!canPub ? "Viewing access only — ask a Business admin for Create Content" : undefined}
                             className={`flex min-w-0 items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-colors duration-150 ${
-                              checked
+                              !canPub
+                                ? "cursor-not-allowed border-[#e5e7eb] bg-[#f3f4f6] opacity-70"
+                                : checked
                                 ? "border-[#0f1014] bg-white"
                                 : "border-[#d7dbe3] bg-white/70 hover:border-[#9aa1ae]"
                             }`}
@@ -1039,6 +1619,7 @@ export default function NewVideo() {
                                   via {acct.page_name}
                                 </span>
                               )}
+                              <MetaAccessPills acct={acct} light />
                             </span>
                             <span
                               className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${
@@ -1057,14 +1638,20 @@ export default function NewVideo() {
                 )}
 
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                  {ytChannels.length <= 1 && (
+                  {(ytChannels.length <= 1 || !allowsYt) && (
                     <PlatformToggle
                       k="youtube"
                       label="YouTube"
-                      sub={user.youtube ? ytChannels[0]?.title || "Connected" : "Not connected"}
+                      sub={
+                        !allowsYt
+                          ? "Video posts only"
+                          : user.youtube
+                          ? ytChannels[0]?.title || "Connected"
+                          : "Not connected"
+                      }
                       icon={<YT s={15} />}
-                      on={user.youtube}
-                      selected={ytChannels.length === 1 && selectedYtIds.includes(ytChannels[0].id)}
+                      on={allowsYt && user.youtube}
+                      selected={allowsYt && ytChannels.length === 1 && selectedYtIds.includes(ytChannels[0].id)}
                       onToggle={() => ytChannels[0] && toggleYtId(ytChannels[0].id)}
                       busy={busy}
                     />
@@ -1073,50 +1660,66 @@ export default function NewVideo() {
                     <PlatformToggle
                       k="facebook"
                       label="Facebook Page"
-                      sub={user.facebook ? fbPages[0]?.name || user.fb_page_name || "Connected" : "Not connected"}
+                      sub={
+                        carouselHasVideo
+                          ? "Images only for FB carousels"
+                          : user.facebook
+                          ? fbPages[0] && !isPublishable(fbPages[0])
+                            ? "Viewing access only"
+                            : fbPages[0]?.name || user.fb_page_name || "Connected"
+                          : "Not connected"
+                      }
                       icon={<FB s={16} />}
-                      on={user.facebook}
-                      selected={fbPages.length === 1 && selectedFbIds.includes(fbPages[0].id)}
+                      on={allowsFb && user.facebook && fbPages.length === 1 && isPublishable(fbPages[0])}
+                      selected={allowsFb && fbPages.length === 1 && selectedFbIds.includes(fbPages[0].id)}
                       onToggle={() => fbPages[0] && toggleFbId(fbPages[0].id)}
                       busy={busy}
+                      meta={fbPages[0] ? <MetaAccessPills acct={fbPages[0]} light /> : null}
                     />
                   )}
-                  {igAccounts.length <= 1 && (
+                  {(igAccounts.length <= 1 || !allowsIg) && (
                     <PlatformToggle
                       k="instagram"
-                      label="Instagram Reels"
+                      label={postType === "video" ? "Instagram Reels" : postType === "carousel" ? "Instagram Carousel" : "Instagram"}
                       sub={
-                        user.instagram
-                          ? igAccounts[0]?.username
+                        !allowsIg
+                          ? "Media posts only"
+                          : user.instagram
+                          ? igAccounts[0] && !isPublishable(igAccounts[0])
+                            ? "Viewing access only"
+                            : igAccounts[0]?.username
                             ? `@${igAccounts[0].username}`
                             : igAccounts[0]?.name || "Connected"
                           : "Not connected"
                       }
                       icon={<IG s={16} />}
-                      on={user.instagram}
-                      selected={igAccounts.length === 1 && selectedIgIds.includes(igAccounts[0].id)}
+                      on={allowsIg && user.instagram && igAccounts.length === 1 && isPublishable(igAccounts[0])}
+                      selected={allowsIg && igAccounts.length === 1 && selectedIgIds.includes(igAccounts[0].id)}
                       onToggle={() => igAccounts[0] && toggleIgId(igAccounts[0].id)}
                       busy={busy}
+                      meta={igAccounts[0] ? <MetaAccessPills acct={igAccounts[0]} light /> : null}
                     />
                   )}
                   <PlatformToggle
                     k="tiktok"
                     label="TikTok"
                     sub={
-                      user.tiktok
+                      !allowsTt
+                        ? "Video posts only"
+                        : user.tiktok
                         ? user.tiktok_profile?.username || user.tiktok_profile?.display_name || "Connected"
                         : "Not connected"
                     }
                     icon={<TT s={16} />}
-                    on={user.tiktok}
-                    selected={tiktokOn}
+                    on={allowsTt && user.tiktok}
+                    selected={effectiveTiktokOn}
                     onToggle={() => setTiktokOn((v) => !v)}
                     busy={busy}
                   />
                 </div>
               </div>
 
-              {selectedIgs.length > 0 && (
+              {selectedIgs.length > 0 && postType === "video" && (
                 <div className="mt-3 rounded-lg border border-[#d7dbe3] bg-[#f8f9fb] px-3 py-2.5">
                   <label className="flex cursor-pointer items-center justify-between gap-3">
                     <span className="min-w-0">
@@ -1124,7 +1727,7 @@ export default function NewVideo() {
                         Share Reel to main Instagram grid
                       </span>
                       <span className="block text-[11px] text-[#666c78]">
-                        Uncheck to publish to the Reels tab only.
+                        Standalone Instagram videos publish as Reels per Meta Graph API v21. Uncheck to publish to the Reels tab only.
                       </span>
                     </span>
                     <input
@@ -1138,7 +1741,16 @@ export default function NewVideo() {
                 </div>
               )}
 
-              {tiktokOn && (
+              {selectedIgs.length > 0 && (postType === "image" || postType === "carousel") && isHttpOrigin && (
+                <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-[11px] text-amber-800">
+                  <AlertCircle size={14} className="mt-0.5 shrink-0" />
+                  <span>
+                    Instagram requires a public HTTPS <code className="font-mono">BASE_URL</code> to fetch image and carousel media when publishing.
+                  </span>
+                </div>
+              )}
+
+              {effectiveTiktokOn && (
                 <div className="mt-3 rounded-lg border border-[#d7dbe3] bg-[#f8f9fb] p-3">
                   <label className="lbl mb-1" htmlFor="tt-priv">
                     TikTok delivery &amp; privacy
@@ -1248,9 +1860,9 @@ export default function NewVideo() {
                 </div>
                 <div className="mt-1.5 flex items-center justify-between text-[11px] text-[#666c78]">
                   <span>Keep this page open</span>
-                  {file && (
+                  {activeUploadBytes > 0 && (
                     <span className="font-mono">
-                      {formatBytes(file.size * pct) || "0 KB"} / {formatBytes(file.size)}
+                      {formatBytes(activeUploadBytes * pct) || "0 KB"} / {formatBytes(activeUploadBytes)}
                     </span>
                   )}
                 </div>
@@ -1260,7 +1872,9 @@ export default function NewVideo() {
             {importingDrive && (
               <div className="mt-5 flex items-center gap-2.5 rounded-lg border border-[#d7dbe3] bg-[#f8f9fb] px-3.5 py-3 text-xs font-medium text-[#0f1014]">
                 <Loader2 size={14} className="animate-spin" />
-                <span>Verifying Google Drive file and scheduling…</span>
+                <span>
+                  {postType === "text" ? "Scheduling Facebook post…" : "Verifying Google Drive file and scheduling…"}
+                </span>
               </div>
             )}
 
@@ -1275,8 +1889,10 @@ export default function NewVideo() {
                   <Loader2 size={15} className="animate-spin" />
                   Uploading {Math.round(pct * 100)}%…
                 </>
-              ) : (
+              ) : postType === "video" ? (
                 "Schedule video"
+              ) : (
+                "Schedule post"
               )}
             </button>
           </form>

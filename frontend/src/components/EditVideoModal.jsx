@@ -1,9 +1,45 @@
 import { useEffect, useState } from "react";
-import { AlertCircle, Check, FileVideo, HardDrive, ImagePlus, Loader2, Trash2, Upload, X } from "lucide-react";
+import { AlertCircle, Check, Eye, FileVideo, HardDrive, ImagePlus, Link2, Loader2, Trash2, Upload, X } from "lucide-react";
 import { api, updatePostForm } from "../api.js";
 import { useApp } from "../ctx.js";
-import { FB, FormatBadge, IG, TT, YT, detectVideoFormat, thumbBoxClass } from "../ui.jsx";
+import { FB, FormatBadge, IG, PostTypeBadge, TT, YT, detectVideoFormat, thumbBoxClass } from "../ui.jsx";
 import DrivePicker from "./DrivePicker.jsx";
+
+const isPublishable = (acct) => Boolean(acct && acct.can_publish !== false);
+
+function MetaAccessPills({ acct }) {
+  if (!acct) return null;
+  const canPub = isPublishable(acct);
+  const fromBiz = acct.source === "business_portfolio";
+  const isPartial = acct.access_type === "partial";
+  return (
+    <span className="mt-1 flex flex-wrap items-center gap-1">
+      <span
+        className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium leading-none ${
+          canPub
+            ? "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
+            : "bg-amber-500/15 text-amber-300 ring-1 ring-amber-500/30"
+        }`}
+      >
+        {!canPub && <Eye size={9} aria-hidden="true" />}
+        {canPub ? "Publish" : "View only"}
+      </span>
+      {fromBiz && (
+        <span
+          className="inline-flex max-w-[140px] items-center truncate rounded bg-elev px-1.5 py-0.5 text-[10px] leading-none text-mute ring-1 ring-line"
+          title={acct.business_name || "Meta Business Portfolio"}
+        >
+          {acct.business_name || "Business Portfolio"}
+        </span>
+      )}
+      {isPartial && (
+        <span className="inline-flex items-center rounded bg-elev px-1.5 py-0.5 text-[10px] leading-none text-mute ring-1 ring-line">
+          Partial
+        </span>
+      )}
+    </span>
+  );
+}
 
 const p2 = (n) => String(n).padStart(2, "0");
 const ALLOWED_EXT = [".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v"];
@@ -27,38 +63,54 @@ export default function EditVideoModal({ post, onClose, onSaved }) {
   const { user, toast } = useApp();
   const initialWhen = new Date(post.publish_at + "Z");
 
+  const postType = post.post_type || "video";
+  const carouselHasVideo =
+    postType === "carousel" &&
+    Array.isArray(post.media_items) &&
+    post.media_items.some((it) => it.kind === "video");
+  const allowsYt = postType === "video";
+  const allowsTt = postType === "video";
+  const allowsIg = postType === "video" || postType === "image" || postType === "carousel";
+  const allowsFb = !carouselHasVideo;
+
   const [title, setTitle] = useState(post.title || "");
   const [description, setDescription] = useState(post.description || "");
+  const [fbLink, setFbLink] = useState(post.fb_link || "");
   const [date, setDate] = useState(() => toLocalDate(initialWhen));
   const [time, setTime] = useState(() => toLocalTime(initialWhen));
   const ytChannels = user.yt_channels?.length ? user.yt_channels : user.yt_channel ? [user.yt_channel] : [];
   const fbPages = user.fb_pages?.length ? user.fb_pages : user.fb_page ? [user.fb_page] : [];
   const igAccounts = user.ig_accounts || [];
+  const publishableFbPages = fbPages.filter(isPublishable);
+  const publishableIgAccounts = igAccounts.filter(isPublishable);
   const validYtIds = new Set(ytChannels.map((c) => c.id));
-  const validFbIds = new Set(fbPages.map((p) => p.id));
-  const validIgIds = new Set(igAccounts.map((a) => a.id));
+  const validFbIds = new Set(publishableFbPages.map((p) => p.id));
+  const validIgIds = new Set(publishableIgAccounts.map((a) => a.id));
 
   const [selectedYtIds, setSelectedYtIds] = useState(() => {
+    if (!allowsYt) return [];
     if (post.yt_targets?.length) return post.yt_targets.map((t) => t.id).filter((id) => validYtIds.has(id));
     if (post.yt_channel_id && validYtIds.has(post.yt_channel_id)) return [post.yt_channel_id];
     if ((post.platforms || []).includes("youtube") && ytChannels[0]) return [ytChannels[0].id];
     return [];
   });
   const [selectedFbIds, setSelectedFbIds] = useState(() => {
+    if (!allowsFb) return [];
     if (post.fb_targets?.length) return post.fb_targets.map((t) => t.id).filter((id) => validFbIds.has(id));
     if (post.fb_page_id && validFbIds.has(post.fb_page_id)) return [post.fb_page_id];
-    if ((post.platforms || []).includes("facebook") && fbPages[0]) return [fbPages[0].id];
+    if ((post.platforms || []).includes("facebook") && publishableFbPages[0]) return [publishableFbPages[0].id];
     return [];
   });
   const [selectedIgIds, setSelectedIgIds] = useState(() => {
+    if (!allowsIg) return [];
     if (post.ig_targets?.length) return post.ig_targets.map((t) => t.id).filter((id) => validIgIds.has(id));
-    if ((post.platforms || []).includes("instagram") && igAccounts[0]) return [igAccounts[0].id];
+    if ((post.platforms || []).includes("instagram") && publishableIgAccounts[0]) return [publishableIgAccounts[0].id];
     return [];
   });
   const [igShareToFeed, setIgShareToFeed] = useState(() =>
     post.ig_share_to_feed === undefined ? true : Boolean(post.ig_share_to_feed)
   );
-  const [tiktokOn, setTiktokOn] = useState(() => (post.platforms || []).includes("tiktok"));
+  const [tiktokOn, setTiktokOn] = useState(() => allowsTt && (post.platforms || []).includes("tiktok"));
   const [tiktokPrivacy, setTiktokPrivacy] = useState(post.tiktok_privacy || "PUBLIC_TO_EVERYONE");
 
   const toggleYtId = (id) =>
@@ -67,7 +119,11 @@ export default function EditVideoModal({ post, onClose, onSaved }) {
     setSelectedFbIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   const toggleIgId = (id) =>
     setSelectedIgIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
-  const selectedTotal = selectedYtIds.length + selectedFbIds.length + selectedIgIds.length + (tiktokOn ? 1 : 0);
+  const effYtIds = allowsYt ? selectedYtIds : [];
+  const effFbIds = allowsFb ? selectedFbIds : [];
+  const effIgIds = allowsIg ? selectedIgIds : [];
+  const effTiktokOn = allowsTt && tiktokOn;
+  const selectedTotal = effYtIds.length + effFbIds.length + effIgIds.length + (effTiktokOn ? 1 : 0);
 
   const [replaceMode, setReplaceMode] = useState("keep");
   const [file, setFile] = useState(null);
@@ -173,31 +229,36 @@ export default function EditVideoModal({ post, onClose, onSaved }) {
     e.preventDefault();
     setErr("");
     const platforms = [];
-    if (selectedYtIds.length > 0) platforms.push("youtube");
-    if (selectedFbIds.length > 0) platforms.push("facebook");
-    if (selectedIgIds.length > 0) platforms.push("instagram");
-    if (tiktokOn) platforms.push("tiktok");
+    if (effYtIds.length > 0) platforms.push("youtube");
+    if (effFbIds.length > 0) platforms.push("facebook");
+    if (effIgIds.length > 0) platforms.push("instagram");
+    if (effTiktokOn) platforms.push("tiktok");
     const when = new Date(`${date}T${time}`);
 
     if (!title.trim()) return setErr("Add a title.");
-    if (!platforms.length) return setErr("Pick at least one destination channel, Page, or account.");
+    if (!platforms.length) return setErr("Pick at least one compatible destination with publishing access.");
     if (Number.isNaN(when.getTime())) return setErr("Pick a valid date and time.");
-    if (replaceMode === "upload" && !file) return setErr("Choose a replacement video file or switch back to Keep current.");
-    if (replaceMode === "drive" && !driveFile) return setErr("Select a Google Drive video or switch back to Keep current.");
+    if (postType === "video") {
+      if (replaceMode === "upload" && !file) return setErr("Choose a replacement video file or switch back to Keep current.");
+      if (replaceMode === "drive" && !driveFile) return setErr("Select a Google Drive video or switch back to Keep current.");
+    }
+    if (postType === "text" && !description.trim() && !fbLink.trim()) {
+      return setErr("Write a post message or add a link URL.");
+    }
 
     setSaving(true);
     try {
-      const needsMultipart = (replaceMode === "upload" && file) || Boolean(thumbFile);
+      const needsMultipart = postType === "video" && ((replaceMode === "upload" && file) || Boolean(thumbFile));
       if (needsMultipart) {
         const fd = new FormData();
         fd.append("title", title.trim());
         fd.append("description", description);
         platforms.forEach((p) => fd.append("platforms", p));
-        selectedYtIds.forEach((id) => fd.append("yt_channel_ids", id));
-        selectedFbIds.forEach((id) => fd.append("fb_page_ids", id));
-        selectedIgIds.forEach((id) => fd.append("ig_account_ids", id));
-        if (selectedIgIds.length > 0) fd.append("ig_share_to_feed", igShareToFeed ? "true" : "false");
-        if (tiktokOn) fd.append("tiktok_privacy", tiktokPrivacy);
+        effYtIds.forEach((id) => fd.append("yt_channel_ids", id));
+        effFbIds.forEach((id) => fd.append("fb_page_ids", id));
+        effIgIds.forEach((id) => fd.append("ig_account_ids", id));
+        if (effIgIds.length > 0 && postType === "video") fd.append("ig_share_to_feed", igShareToFeed ? "true" : "false");
+        if (effTiktokOn) fd.append("tiktok_privacy", tiktokPrivacy);
         fd.append("publish_at_utc", when.toISOString());
         if (replaceMode === "upload" && file) {
           fd.append("video", file);
@@ -231,18 +292,21 @@ export default function EditVideoModal({ post, onClose, onSaved }) {
           title: title.trim(),
           description,
           platforms,
-          yt_channel_ids: selectedYtIds,
-          fb_page_ids: selectedFbIds,
-          ig_account_ids: selectedIgIds,
+          yt_channel_ids: effYtIds,
+          fb_page_ids: effFbIds,
+          ig_account_ids: effIgIds,
           publish_at_utc: when.toISOString(),
         };
-        if (selectedIgIds.length > 0) {
+        if (postType === "text") {
+          payload.fb_link = fbLink.trim();
+        }
+        if (effIgIds.length > 0 && postType === "video") {
           payload.ig_share_to_feed = igShareToFeed;
         }
-        if (tiktokOn) {
+        if (effTiktokOn) {
           payload.tiktok_privacy = tiktokPrivacy;
         }
-        if (replaceMode === "drive" && driveFile) {
+        if (postType === "video" && replaceMode === "drive" && driveFile) {
           payload.drive_file_id = driveFile.id;
           if (driveFile.width && driveFile.height) {
             payload.video_width = driveFile.width;
@@ -252,7 +316,7 @@ export default function EditVideoModal({ post, onClose, onSaved }) {
             payload.duration_sec = driveFile.duration_sec;
           }
         }
-        if (removeThumb) {
+        if (postType === "video" && removeThumb) {
           payload.remove_thumbnail = true;
         }
         await api.updatePost(post.id, payload);
@@ -306,9 +370,10 @@ export default function EditVideoModal({ post, onClose, onSaved }) {
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <h2 id="edit-video-title" className="text-base font-medium text-ink">
-                Edit scheduled video
+                {postType === "video" ? "Edit scheduled video" : "Edit scheduled post"}
               </h2>
-              <FormatBadge format={activeFormat} showRatio />
+              <PostTypeBadge postType={postType} videoFormat={activeFormat} mediaCount={post.media_count} />
+              {postType === "video" && <FormatBadge format={activeFormat} showRatio />}
             </div>
             {post.original_name && (
               <p className="mt-0.5 truncate text-xs text-mute">
@@ -348,7 +413,7 @@ export default function EditVideoModal({ post, onClose, onSaved }) {
 
           <div>
             <label className="lbl" htmlFor="edit-desc">
-              Description
+              {postType === "text" ? "Post message" : "Description / Caption"}
             </label>
             <textarea
               id="edit-desc"
@@ -358,9 +423,29 @@ export default function EditVideoModal({ post, onClose, onSaved }) {
               onChange={(e) => setDescription(e.target.value)}
               disabled={busy}
               maxLength={5000}
-              placeholder="Optional description…"
+              placeholder={postType === "text" ? "Write your Facebook post…" : "Optional description…"}
             />
           </div>
+
+          {postType === "text" && (
+            <div>
+              <label className="lbl" htmlFor="edit-fb-link">
+                Link URL (optional)
+              </label>
+              <div className="relative">
+                <Link2 size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-subtle" />
+                <input
+                  id="edit-fb-link"
+                  type="url"
+                  className="inp pl-9"
+                  value={fbLink}
+                  onChange={(e) => setFbLink(e.target.value)}
+                  disabled={busy}
+                  placeholder="https://example.com/article"
+                />
+              </div>
+            </div>
+          )}
 
           <div>
             <span className="lbl">
@@ -368,7 +453,7 @@ export default function EditVideoModal({ post, onClose, onSaved }) {
             </span>
 
             <div className="space-y-3">
-              {ytChannels.length > 1 && (
+              {ytChannels.length > 1 && allowsYt && (
                 <div className="rounded-lg border border-line bg-bg p-3">
                   <div className="mb-2 flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 text-xs font-medium text-ink">
@@ -447,37 +532,49 @@ export default function EditVideoModal({ post, onClose, onSaved }) {
                     <span className="inline-flex items-center gap-1.5 text-xs font-medium text-ink">
                       <FB s={14} />
                       Facebook Pages
-                      {selectedFbIds.length > 0 && (
-                        <span className="font-mono text-[11px] text-mute">
-                          ({selectedFbIds.length}/{fbPages.length})
-                        </span>
-                      )}
+                      <span className="font-mono text-[11px] text-mute">
+                        ({effFbIds.length}/{publishableFbPages.length} publishable)
+                      </span>
                     </span>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() =>
-                        setSelectedFbIds(
-                          selectedFbIds.length === fbPages.length ? [] : fbPages.map((p) => p.id)
-                        )
-                      }
-                      className="text-[11px] font-medium text-mute underline underline-offset-2 hover:text-ink"
-                    >
-                      {selectedFbIds.length === fbPages.length ? "Clear" : "Select all"}
-                    </button>
+                    {allowsFb && publishableFbPages.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          setSelectedFbIds(
+                            effFbIds.length === publishableFbPages.length
+                              ? []
+                              : publishableFbPages.map((p) => p.id)
+                          )
+                        }
+                        className="text-[11px] font-medium text-mute underline underline-offset-2 hover:text-ink"
+                      >
+                        {effFbIds.length === publishableFbPages.length ? "Clear" : "Select all"}
+                      </button>
+                    )}
                   </div>
+                  {carouselHasVideo && (
+                    <p className="mb-2 text-[11px] text-amber-300">
+                      Facebook multi-photo carousels support images only.
+                    </p>
+                  )}
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     {fbPages.map((pg) => {
-                      const checked = selectedFbIds.includes(pg.id);
+                      const canPub = isPublishable(pg);
+                      const disabled = busy || !allowsFb || !canPub;
+                      const checked = allowsFb && canPub && selectedFbIds.includes(pg.id);
                       return (
                         <button
                           key={pg.id}
                           type="button"
-                          disabled={busy}
+                          disabled={disabled}
                           onClick={() => toggleFbId(pg.id)}
                           aria-pressed={checked}
+                          title={!canPub ? "Viewing access only — ask a Business admin for Create Content" : undefined}
                           className={`flex min-w-0 items-center gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors ${
-                            checked
+                            !allowsFb || !canPub
+                              ? "cursor-not-allowed border-line/60 bg-bg/40 opacity-60"
+                              : checked
                               ? "border-ink/60 bg-elev"
                               : "border-line bg-panel hover:border-subtle"
                           }`}
@@ -497,6 +594,7 @@ export default function EditVideoModal({ post, onClose, onSaved }) {
                             {pg.category && (
                               <span className="block truncate text-[10px] text-mute">{pg.category}</span>
                             )}
+                            <MetaAccessPills acct={pg} />
                           </span>
                           <span
                             className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
@@ -514,43 +612,50 @@ export default function EditVideoModal({ post, onClose, onSaved }) {
                 </div>
               )}
 
-              {igAccounts.length > 1 && (
+              {igAccounts.length > 1 && allowsIg && (
                 <div className="rounded-lg border border-line bg-bg p-3">
                   <div className="mb-2 flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 text-xs font-medium text-ink">
                       <IG s={14} />
                       Instagram accounts
-                      {selectedIgIds.length > 0 && (
-                        <span className="font-mono text-[11px] text-mute">
-                          ({selectedIgIds.length}/{igAccounts.length})
-                        </span>
-                      )}
+                      <span className="font-mono text-[11px] text-mute">
+                        ({effIgIds.length}/{publishableIgAccounts.length} publishable)
+                      </span>
                     </span>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() =>
-                        setSelectedIgIds(
-                          selectedIgIds.length === igAccounts.length ? [] : igAccounts.map((a) => a.id)
-                        )
-                      }
-                      className="text-[11px] font-medium text-mute underline underline-offset-2 hover:text-ink"
-                    >
-                      {selectedIgIds.length === igAccounts.length ? "Clear" : "Select all"}
-                    </button>
+                    {publishableIgAccounts.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          setSelectedIgIds(
+                            effIgIds.length === publishableIgAccounts.length
+                              ? []
+                              : publishableIgAccounts.map((a) => a.id)
+                          )
+                        }
+                        className="text-[11px] font-medium text-mute underline underline-offset-2 hover:text-ink"
+                      >
+                        {effIgIds.length === publishableIgAccounts.length ? "Clear" : "Select all"}
+                      </button>
+                    )}
                   </div>
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     {igAccounts.map((acct) => {
-                      const checked = selectedIgIds.includes(acct.id);
+                      const canPub = isPublishable(acct);
+                      const disabled = busy || !canPub;
+                      const checked = canPub && selectedIgIds.includes(acct.id);
                       return (
                         <button
                           key={acct.id}
                           type="button"
-                          disabled={busy}
+                          disabled={disabled}
                           onClick={() => toggleIgId(acct.id)}
                           aria-pressed={checked}
+                          title={!canPub ? "Viewing access only — ask a Business admin for Create Content" : undefined}
                           className={`flex min-w-0 items-center gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors ${
-                            checked
+                            !canPub
+                              ? "cursor-not-allowed border-line/60 bg-bg/40 opacity-60"
+                              : checked
                               ? "border-ink/60 bg-elev"
                               : "border-line bg-panel hover:border-subtle"
                           }`}
@@ -572,6 +677,7 @@ export default function EditVideoModal({ post, onClose, onSaved }) {
                             {acct.page_name && (
                               <span className="block truncate text-[10px] text-mute">via {acct.page_name}</span>
                             )}
+                            <MetaAccessPills acct={acct} />
                           </span>
                           <span
                             className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
@@ -591,15 +697,19 @@ export default function EditVideoModal({ post, onClose, onSaved }) {
 
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 {[
-                  ...(ytChannels.length <= 1
+                  ...(ytChannels.length <= 1 || !allowsYt
                     ? [
                         {
                           k: "youtube",
                           label: "YouTube",
-                          sub: user.youtube ? ytChannels[0]?.title || "Connected" : "Not connected",
+                          sub: !allowsYt
+                            ? "Video posts only"
+                            : user.youtube
+                            ? ytChannels[0]?.title || "Connected"
+                            : "Not connected",
                           icon: <YT s={15} />,
-                          on: user.youtube,
-                          selected: ytChannels.length === 1 && selectedYtIds.includes(ytChannels[0].id),
+                          on: allowsYt && user.youtube,
+                          selected: allowsYt && ytChannels.length === 1 && selectedYtIds.includes(ytChannels[0].id),
                           toggle: () => ytChannels[0] && toggleYtId(ytChannels[0].id),
                         },
                       ]
@@ -609,40 +719,54 @@ export default function EditVideoModal({ post, onClose, onSaved }) {
                         {
                           k: "facebook",
                           label: "Facebook Page",
-                          sub: user.facebook ? fbPages[0]?.name || user.fb_page_name || "Connected" : "Not connected",
+                          sub: carouselHasVideo
+                            ? "Images only for FB carousels"
+                            : user.facebook
+                            ? fbPages[0] && !isPublishable(fbPages[0])
+                              ? "Viewing access only"
+                              : fbPages[0]?.name || user.fb_page_name || "Connected"
+                            : "Not connected",
                           icon: <FB s={16} />,
-                          on: user.facebook,
-                          selected: fbPages.length === 1 && selectedFbIds.includes(fbPages[0].id),
+                          on: allowsFb && user.facebook && fbPages.length === 1 && isPublishable(fbPages[0]),
+                          selected: allowsFb && fbPages.length === 1 && selectedFbIds.includes(fbPages[0].id),
                           toggle: () => fbPages[0] && toggleFbId(fbPages[0].id),
+                          meta: fbPages[0] ? <MetaAccessPills acct={fbPages[0]} /> : null,
                         },
                       ]
                     : []),
-                  ...(igAccounts.length <= 1
+                  ...(igAccounts.length <= 1 || !allowsIg
                     ? [
                         {
                           k: "instagram",
-                          label: "Instagram Reels",
-                          sub: user.instagram
-                            ? igAccounts[0]?.username
+                          label: postType === "video" ? "Instagram Reels" : postType === "carousel" ? "Instagram Carousel" : "Instagram",
+                          sub: !allowsIg
+                            ? "Media posts only"
+                            : user.instagram
+                            ? igAccounts[0] && !isPublishable(igAccounts[0])
+                              ? "Viewing access only"
+                              : igAccounts[0]?.username
                               ? `@${igAccounts[0].username}`
                               : igAccounts[0]?.name || "Connected"
                             : "Not connected",
                           icon: <IG s={16} />,
-                          on: user.instagram,
-                          selected: igAccounts.length === 1 && selectedIgIds.includes(igAccounts[0].id),
+                          on: allowsIg && user.instagram && igAccounts.length === 1 && isPublishable(igAccounts[0]),
+                          selected: allowsIg && igAccounts.length === 1 && selectedIgIds.includes(igAccounts[0].id),
                           toggle: () => igAccounts[0] && toggleIgId(igAccounts[0].id),
+                          meta: igAccounts[0] ? <MetaAccessPills acct={igAccounts[0]} /> : null,
                         },
                       ]
                     : []),
                   {
                     k: "tiktok",
                     label: "TikTok",
-                    sub: user.tiktok
+                    sub: !allowsTt
+                      ? "Video posts only"
+                      : user.tiktok
                       ? user.tiktok_profile?.username || user.tiktok_profile?.display_name || "Connected"
                       : "Not connected",
                     icon: <TT s={16} />,
-                    on: user.tiktok,
-                    selected: tiktokOn,
+                    on: allowsTt && user.tiktok,
+                    selected: effTiktokOn,
                     toggle: () => setTiktokOn((v) => !v),
                   },
                 ].map((item) => (
@@ -654,7 +778,7 @@ export default function EditVideoModal({ post, onClose, onSaved }) {
                     aria-pressed={item.selected}
                     className={`flex min-w-0 items-center gap-2.5 rounded-lg border p-2.5 text-left transition-colors ${
                       !item.on
-                        ? "cursor-not-allowed border-line/60 bg-bg/40 opacity-50"
+                        ? "cursor-not-allowed border-line/60 bg-bg/40 opacity-60"
                         : item.selected
                         ? "border-ink/60 bg-elev"
                         : "border-line bg-bg hover:border-subtle"
@@ -664,6 +788,7 @@ export default function EditVideoModal({ post, onClose, onSaved }) {
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-xs font-medium text-ink">{item.label}</span>
                       <span className="block truncate text-[11px] text-mute">{item.sub}</span>
+                      {item.meta}
                     </span>
                     <span
                       className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
@@ -679,7 +804,7 @@ export default function EditVideoModal({ post, onClose, onSaved }) {
               </div>
             </div>
 
-            {selectedIgIds.length > 0 && (
+            {effIgIds.length > 0 && postType === "video" && (
               <div className="mt-3 rounded-lg border border-line bg-bg px-3 py-2.5">
                 <label className="flex cursor-pointer items-center justify-between gap-3">
                   <span className="min-w-0">
@@ -687,7 +812,7 @@ export default function EditVideoModal({ post, onClose, onSaved }) {
                       Share Reel to main Instagram grid
                     </span>
                     <span className="block text-[11px] text-mute">
-                      Uncheck to publish to the Reels tab only.
+                      Standalone Instagram videos publish as Reels per Meta Graph API v21. Uncheck to publish to the Reels tab only.
                     </span>
                   </span>
                   <input
@@ -701,7 +826,7 @@ export default function EditVideoModal({ post, onClose, onSaved }) {
               </div>
             )}
 
-            {tiktokOn && (
+            {effTiktokOn && (
               <div className="mt-3 rounded-lg border border-line bg-bg p-3">
                 <label className="lbl mb-1" htmlFor="edit-tt-priv">
                   TikTok delivery &amp; privacy
@@ -776,6 +901,8 @@ export default function EditVideoModal({ post, onClose, onSaved }) {
             </div>
           </div>
 
+          {postType === "video" && (
+          <>
           <div className="border-t border-line pt-4">
             <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
               <span className="lbl mb-0">Video file</span>
@@ -935,6 +1062,8 @@ export default function EditVideoModal({ post, onClose, onSaved }) {
               </div>
             )}
           </div>
+          </>
+          )}
 
           {err && (
             <div

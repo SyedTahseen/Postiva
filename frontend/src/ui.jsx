@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { AlertCircle, CheckCircle2, Film, Info, Play as PlayIcon, Smartphone, Square, X } from "lucide-react";
+import { AlertCircle, CheckCircle2, FileText, Film, Image as ImageIcon, Info, Layers, Play as PlayIcon, Smartphone, Square, X } from "lucide-react";
 
 export const fmt = (
   u,
@@ -161,7 +161,47 @@ export function FormatBadge({ format = "video", showRatio = false, light = false
   );
 }
 
-export function VideoTile({ size = "md", src = null, alt = "", format = null, width = null, height = null }) {
+export function PostTypeBadge({ postType = "video", videoFormat = "video", mediaCount = 0, light = false }) {
+  if (!postType || postType === "video") {
+    return <FormatBadge format={videoFormat} light={light} />;
+  }
+  const cls = light
+    ? "border-[#d7dbe3] bg-[#f4f5f8] text-[#4b5563]"
+    : "border-line bg-bg text-mute";
+  if (postType === "image") {
+    return (
+      <span className={`inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] leading-none ${cls}`}>
+        <ImageIcon size={10} aria-hidden="true" />
+        <span>Image</span>
+      </span>
+    );
+  }
+  if (postType === "carousel") {
+    return (
+      <span className={`inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] leading-none ${cls}`}>
+        <Layers size={10} aria-hidden="true" />
+        <span>Carousel{mediaCount > 0 ? ` · ${mediaCount}` : ""}</span>
+      </span>
+    );
+  }
+  return (
+    <span className={`inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] leading-none ${cls}`}>
+      <FileText size={10} aria-hidden="true" />
+      <span>Text post</span>
+    </span>
+  );
+}
+
+export function VideoTile({
+  size = "md",
+  src = null,
+  alt = "",
+  format = null,
+  width = null,
+  height = null,
+  postType = "video",
+  mediaCount = 0,
+}) {
   const [broken, setBroken] = useState(false);
   const [imgFormat, setImgFormat] = useState(null);
   useEffect(() => {
@@ -174,7 +214,7 @@ export function VideoTile({ size = "md", src = null, alt = "", format = null, wi
     ? detectVideoFormat(width, height)
     : format && VIDEO_FORMAT_META[format]
     ? format
-    : imgFormat || "video";
+    : imgFormat || (postType === "text" || postType === "carousel" ? "square" : "video");
 
   const slotWidth = size === "sm" ? "w-16" : "w-20 sm:w-[88px]";
   const frameDims =
@@ -190,28 +230,41 @@ export function VideoTile({ size = "md", src = null, alt = "", format = null, wi
       ? "h-12 w-12 rounded-lg sm:h-[54px] sm:w-[54px]"
       : "h-12 w-20 rounded-lg sm:h-[52px] sm:w-[88px]";
 
+  const FallbackIcon = postType === "text" ? FileText : postType === "image" ? ImageIcon : postType === "carousel" ? Layers : null;
+
   return (
     <div className={`flex flex-none items-center justify-center ${slotWidth}`}>
       <div
         className={`relative grid place-items-center overflow-hidden border border-line bg-[#181a20] text-mute transition-colors duration-150 group-hover:border-[#343742] group-hover:text-ink ${frameDims}`}
       >
         {src && !broken ? (
-          <img
-            src={src}
-            alt={alt}
-            loading="lazy"
-            onLoad={(e) => {
-              if (!hasExplicitDims && !format) {
-                setImgFormat(detectVideoFormat(e.currentTarget.naturalWidth, e.currentTarget.naturalHeight));
-              }
-            }}
-            onError={() => setBroken(true)}
-            className="h-full w-full object-cover"
-          />
+          <>
+            <img
+              src={src}
+              alt={alt}
+              loading="lazy"
+              onLoad={(e) => {
+                if (!hasExplicitDims && !format) {
+                  setImgFormat(detectVideoFormat(e.currentTarget.naturalWidth, e.currentTarget.naturalHeight));
+                }
+              }}
+              onError={() => setBroken(true)}
+              className="h-full w-full object-cover"
+            />
+            {postType === "carousel" && mediaCount > 1 && (
+              <span className="absolute bottom-1 right-1 rounded bg-black/75 px-1 font-mono text-[9px] leading-tight text-white">
+                {mediaCount}
+              </span>
+            )}
+          </>
         ) : (
           <div className="flex flex-col items-center justify-center gap-0.5">
-            <Play size={size === "sm" ? 11 : 13} />
-            {size === "md" && effectiveFormat !== "video" && (
+            {FallbackIcon ? (
+              <FallbackIcon size={size === "sm" ? 13 : 15} aria-hidden="true" />
+            ) : (
+              <Play size={size === "sm" ? 11 : 13} />
+            )}
+            {size === "md" && postType === "video" && effectiveFormat !== "video" && (
               <span className="font-mono text-[8px] leading-none text-subtle">
                 {VIDEO_FORMAT_META[effectiveFormat].ratio}
               </span>

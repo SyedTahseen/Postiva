@@ -443,3 +443,317 @@ def test_video_format_persisted_and_updated(client, m, make_user, login):
     assert m.classify_video_format(None, None, platforms=["instagram"]) == "reel"
     assert m.classify_video_format(None, None, platforms=["youtube"]) == "video"
 
+
+class _FakeResp:
+    def __init__(self, payload, status_code=200):
+        self._payload = payload
+        self.status_code = status_code
+
+    def json(self):
+        return self._payload
+
+
+def test_meta_fb_discovery_business_portfolio_and_access_levels(m, monkeypatch):
+    def fake_get(url, params=None, timeout=None):
+        if "/me/accounts" in url:
+            return _FakeResp({
+                "data": [
+                    {
+                        "id": "p_direct",
+                        "name": "Direct Publish Page",
+                        "access_token": "tok_direct",
+                        "tasks": ["MANAGE", "CREATE_CONTENT"],
+                        "category": "Creator",
+                    },
+                    {
+                        "id": "p_view",
+                        "name": "Analytics Only Page",
+                        "access_token": "tok_view",
+                        "tasks": ["ANALYZE"],
+                    },
+                ]
+            })
+        if "/me/businesses" in url:
+            return _FakeResp({"data": [{"id": "biz_1", "name": "Acme Portfolio"}]})
+        if "/biz_1/owned_pages" in url:
+            return _FakeResp({
+                "data": [
+                    {
+                        "id": "p_direct",
+                        "name": "Direct Publish Page",
+                        "access_token": "tok_direct",
+                        "tasks": ["ANALYZE"],
+                    },
+                    {
+                        "id": "p_biz_pub",
+                        "name": "Client Brand Page",
+                        "access_token": "tok_biz_pub",
+                        "tasks": ["CREATE_CONTENT"],
+                    },
+                ]
+            })
+        if "/biz_1/client_pages" in url:
+            return _FakeResp({
+                "data": [
+                    {
+                        "id": "p_biz_view",
+                        "name": "Client View Page",
+                        "permitted_tasks": ["ANALYZE", "ADVERTISE"],
+                    },
+                ]
+            })
+        if url.endswith("/p_biz_view"):
+            return _FakeResp({"id": "p_biz_view", "permitted_tasks": ["ANALYZE", "ADVERTISE"]})
+        return _FakeResp({"data": []})
+
+    monkeypatch.setattr(m.requests, "get", fake_get)
+    pages = m.fetch_facebook_pages_list("user_tok")
+    by_id = {p["id"]: p for p in pages}
+
+    assert set(by_id.keys()) == {"p_direct", "p_view", "p_biz_pub", "p_biz_view"}
+    assert by_id["p_direct"]["can_publish"] is True and by_id["p_direct"]["access_type"] == "full"
+    assert by_id["p_biz_pub"]["can_publish"] is True and by_id["p_biz_pub"]["access_type"] == "partial"
+    assert by_id["p_biz_pub"]["source"] == "business_portfolio"
+    assert by_id["p_biz_pub"]["business_name"] == "Acme Portfolio"
+    assert by_id["p_view"]["can_publish"] is False and by_id["p_view"]["access_level"] == "view"
+    assert by_id["p_biz_view"]["can_publish"] is False and by_id["p_biz_view"]["access_level"] == "view"
+
+    pub = m.public_fb_page(by_id["p_biz_pub"])
+    assert "access_token" not in pub
+    assert pub["can_publish"] is True and pub["business_name"] == "Acme Portfolio"
+
+
+def test_meta_ig_discovery_includes_business_assets_and_dedupes(m, monkeypatch):
+    def fake_get(url, params=None, timeout=None):
+        if "/me/accounts" in url:
+            return _FakeResp({
+                "data": [
+                    {
+                        "id": "p1",
+                        "name": "Page 1",
+                        "access_token": "tok_p1",
+                        "tasks": ["ANALYZE"],
+                        "instagram_business_account": {"id": "ig_shared", "username": "shared_brand"},
+                    }
+                ]
+            })
+        if "/me/businesses" in url:
+            return _FakeResp({"data": [{"id": "biz_1", "name": "Studio Biz"}]})
+        if "/biz_1/owned_pages" in url:
+            return _FakeResp({
+                "data": [
+                    {
+                        "id": "p2",
+                        "name": "Biz Page",
+                        "access_token": "tok_p2",
+                        "tasks": ["CREATE_CONTENT"],
+                        "instagram_business_account": {"id": "ig_shared", "username": "shared_brand"},
+                    }
+                ]
+            })
+        if "/biz_1/owned_instagram_assets" in url:
+            return _FakeResp({
+                "data": [
+                    {
+                        "id": "ig_direct_biz",
+                        "username": "biz_creator",
+                        "permitted_tasks": ["CONTENT"],
+                    },
+                    {
+                        "id": "ig_view_only",
+                        "username": "readonly_ig",
+                        "permitted_tasks": ["ANALYZE"],
+                    },
+                ]
+            })
+        if url.endswith("/ig_direct_biz") or url.endswith("/ig_view_only") or url.endswith("/ig_shared"):
+            return _FakeResp({"username": url.rsplit("/", 1)[-1]})
+        return _FakeResp({"data": []})
+
+    monkeypatch.setattr(m.requests, "get", fake_get)
+    accts = m.fetch_instagram_accounts_list("user_tok")
+    by_id = {a["id"]: a for a in accts}
+
+    assert set(by_id.keys()) == {"ig_shared", "ig_direct_biz", "ig_view_only"}
+    assert by_id["ig_shared"]["can_publish"] is True
+    assert by_id["ig_direct_biz"]["can_publish"] is True
+    assert by_id["ig_direct_biz"]["source"] == "business_portfolio"
+    assert by_id["ig_view_only"]["can_publish"] is False
+    assert "access_token" not in m.public_ig_account(by_id["ig_shared"])
+
+
+def test_destinations_reject_view_only_and_incompatible_post_types(client, m, make_user, login):
+    name, pw = make_user()
+    m.users.update_one({"username": name}, {"$set": {
+        "fb_pages": [
+            {"id": "fb_pub", "name": "Pub Page", "access_token": "tok_pub", "can_publish": True, "access_level": "publish"},
+            {"id": "fb_view", "name": "View Page", "access_token": "tok_view", "can_publish": False, "access_level": "view"},
+        ],
+        "ig_accounts": [
+            {"id": "ig_view", "username": "view_ig", "access_token": "tok_igv", "can_publish": False, "access_level": "view"},
+        ],
+        "tiktok_token": {"access_token": "tt"},
+    }})
+    login(name, pw)
+    base = {"title": "Hello", "description": "Body", "publish_at_utc": "2030-01-01T10:00:00Z"}
+
+    # View-only FB page rejected
+    r_view_fb = client.post("/api/posts", content_type="multipart/form-data", data={
+        **base, "post_type": "text", "platforms": "facebook", "fb_page_ids": "fb_view"})
+    assert r_view_fb.status_code == 400 and "view" in r_view_fb.get_json()["error"].lower()
+
+    # Text post rejects non-FB platforms
+    r_text_tt = client.post("/api/posts", content_type="multipart/form-data", data={
+        **base, "post_type": "text", "platforms": "tiktok"})
+    assert r_text_tt.status_code == 400
+
+    # View-only IG account rejected for image post
+    png = b"\x89PNG\r\n\x1a\n" + b"0" * 32
+    r_view_ig = client.post("/api/posts", content_type="multipart/form-data", data={
+        **base, "post_type": "image", "platforms": "instagram", "ig_account_ids": "ig_view",
+        "image": (io.BytesIO(png), "pic.png")})
+    assert r_view_ig.status_code == 400 and "view" in r_view_ig.get_json()["error"].lower()
+
+    # Valid FB text/link post accepted
+    r_ok = client.post("/api/posts", content_type="multipart/form-data", data={
+        **base, "post_type": "text", "platforms": "facebook", "fb_page_ids": "fb_pub",
+        "fb_link": "https://example.com/news"})
+    assert r_ok.status_code == 201
+    assert r_ok.get_json()["post_type"] == "text"
+    assert r_ok.get_json()["fb_link"] == "https://example.com/news"
+
+
+def test_upload_facebook_text_image_and_carousel(m, monkeypatch):
+    calls = []
+
+    def fake_post(url, data=None, files=None, timeout=None):
+        calls.append((url, data or {}, list((files or {}).keys())))
+        if url.endswith("/photos") and (data or {}).get("published") == "false":
+            return _FakeResp({"id": f"photo_{len(calls)}"})
+        if url.endswith("/photos"):
+            return _FakeResp({"post_id": "p_img_1"})
+        return _FakeResp({"id": "p_feed_1"})
+
+    monkeypatch.setattr(m.requests, "post", fake_post)
+    u = {
+        "fb_pages": [
+            {"id": "pg1", "name": "Page One", "access_token": "tok1", "can_publish": True, "access_level": "publish"}
+        ]
+    }
+    img1 = "item1.png"
+    img2 = "item2.png"
+    for f in (img1, img2):
+        open(os.path.join(m.UPLOADS, f), "wb").write(b"\x89PNG\r\n\x1a\n" + b"0" * 16)
+
+    # Text + link
+    res_text = m.upload_facebook(u, {
+        "_id": "t1", "post_type": "text", "title": "News", "description": "Read", "fb_link": "https://example.com"
+    }, page_id="pg1")
+    assert res_text == "https://facebook.com/p_feed_1"
+    assert calls[0][0].endswith("/pg1/feed") and calls[0][1]["link"] == "https://example.com"
+
+    # Single image
+    res_img = m.upload_facebook(u, {
+        "_id": "i1", "post_type": "image", "title": "Pic", "description": "Cap",
+        "media_items": [{"filename": img1, "kind": "image", "mime_type": "image/png"}],
+    }, page_id="pg1")
+    assert res_img == "https://facebook.com/p_img_1"
+    assert calls[1][0].endswith("/pg1/photos") and calls[1][1]["published"] == "true"
+
+    # Multi-photo carousel
+    res_car = m.upload_facebook(u, {
+        "_id": "c1", "post_type": "carousel", "title": "Set", "description": "Cap",
+        "media_items": [
+            {"filename": img1, "kind": "image", "mime_type": "image/png"},
+            {"filename": img2, "kind": "image", "mime_type": "image/png"},
+        ],
+    }, page_id="pg1")
+    assert res_car == "https://facebook.com/p_feed_1"
+    assert calls[2][0].endswith("/pg1/photos") and calls[2][1]["published"] == "false"
+    assert calls[3][0].endswith("/pg1/photos") and calls[3][1]["published"] == "false"
+    assert calls[4][0].endswith("/pg1/feed") and "attached_media" in calls[4][1]
+
+
+def test_upload_instagram_image_carousel_and_token_fallback(m, monkeypatch):
+    monkeypatch.setattr(m, "BASE", "https://postiva.example")
+    monkeypatch.setattr(m.time, "sleep", lambda *_: None)
+    post_calls = []
+
+    def fake_post(url, data=None, headers=None, timeout=None):
+        post_calls.append((url, dict(data or {})))
+        if url.endswith("/ig1/media"):
+            # Simulate OAuth error on user token to trigger page-token fallback
+            if data.get("access_token") == "user_tok":
+                return _FakeResp({"error": {"code": 200, "message": "Permission error"}})
+            return _FakeResp({"id": f"cnt_{len(post_calls)}"})
+        if url.endswith("/ig1/media_publish"):
+            return _FakeResp({"id": "media_final_1"})
+        return _FakeResp({})
+
+    def fake_get(url, params=None, timeout=None):
+        if "media_final_1" in url:
+            return _FakeResp({"permalink": "https://instagram.com/p/abc"})
+        return _FakeResp({"status_code": "FINISHED"})
+
+    monkeypatch.setattr(m.requests, "post", fake_post)
+    monkeypatch.setattr(m.requests, "get", fake_get)
+
+    u = {
+        "fb_pages": [{"id": "pg1", "access_token": "page_tok", "can_publish": True}],
+        "ig_accounts": [{
+            "id": "ig1",
+            "username": "brand",
+            "page_id": "pg1",
+            "ig_user_token": "user_tok",
+            "access_token": "page_tok",
+            "can_publish": True,
+        }],
+    }
+    img1 = "ig_item1.png"
+    vid1 = "ig_item2.mp4"
+    open(os.path.join(m.UPLOADS, img1), "wb").write(b"\x89PNG\r\n\x1a\n" + b"0" * 16)
+    open(os.path.join(m.UPLOADS, vid1), "wb").write(b"\x00\x00\x00\x18ftypmp42" + b"0" * 16)
+
+    # Single image with user-token-primary then page-token fallback
+    url_img = m.upload_instagram(u, {
+        "_id": "igp1", "post_type": "image", "title": "IG Pic", "description": "Cap",
+        "media_items": [{"filename": img1, "kind": "image"}],
+    }, ig_id="ig1")
+    assert url_img == "https://instagram.com/p/abc"
+    assert post_calls[0][1]["access_token"] == "user_tok"
+    assert post_calls[1][1]["access_token"] == "page_tok"
+    assert post_calls[1][1]["image_url"].startswith("https://postiva.example/media/item/igp1/0/")
+
+    # Carousel with image + video child (video child MUST use media_type="VIDEO" + is_carousel_item="true")
+    post_calls.clear()
+    url_car = m.upload_instagram(u, {
+        "_id": "igp2", "post_type": "carousel", "title": "IG Car", "description": "Cap",
+        "media_items": [
+            {"filename": img1, "kind": "image"},
+            {"filename": vid1, "kind": "video"},
+        ],
+    }, ig_id="ig1")
+    assert url_car == "https://instagram.com/p/abc"
+    vid_child = [d for _, d in post_calls if d.get("media_type") == "VIDEO"]
+    assert vid_child and vid_child[0].get("is_carousel_item") == "true"
+    parent_call = [d for _, d in post_calls if d.get("media_type") == "CAROUSEL"]
+    assert parent_call and "," in parent_call[0]["children"]
+
+
+def test_signed_media_item_route(client, m, make_user):
+    name, _ = make_user()
+    uid = str(m.users.find_one({"username": name})["_id"])
+    fname = "signed_pic.png"
+    png = b"\x89PNG\r\n\x1a\n" + b"0" * 32
+    open(os.path.join(m.UPLOADS, fname), "wb").write(png)
+    pid = str(m.posts.insert_one({
+        "user_id": uid, "post_type": "image", "title": "Pic", "platforms": ["instagram"],
+        "publish_at": "2030-01-01T00:00:00", "status": "scheduled",
+        "media_items": [{"filename": fname, "kind": "image", "mime_type": "image/png"}],
+    }).inserted_id)
+
+    good_sig = m.item_signature(pid, 0, fname)
+    assert client.get(f"/media/item/{pid}/0/{good_sig}").status_code == 200
+    assert client.get(f"/media/item/{pid}/0/deadbeefdeadbeef").status_code in (403, 404)
+
+

@@ -375,7 +375,28 @@ export default function Accounts() {
                   <Badge s={user.facebook ? "connected" : "disconnected"} />
                   {fbPages.length > 1 && (
                     <span className="rounded-full border border-line bg-bg px-2 py-0.5 font-mono text-[11px] text-mute">
-                      {fbPages.length} Pages
+                      {fbPages.length} Pages · {fbPages.filter((p) => p.can_publish !== false).length} publishable
+                    </span>
+                  )}
+                  {fbPages.length === 1 && fb && (
+                    <span
+                      className={`rounded-full border px-2 py-0.5 font-mono text-[10px] ${
+                        fb.can_publish === false
+                          ? "border-amber-500/40 bg-amber-500/10 text-amber-300"
+                          : "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                      }`}
+                    >
+                      {fb.can_publish === false ? "View only" : "Publish access"}
+                    </span>
+                  )}
+                  {fbPages.length === 1 && fb?.source === "business_portfolio" && (
+                    <span className="rounded-full border border-line bg-bg px-2 py-0.5 font-mono text-[10px] text-mute">
+                      {fb.business_name ? `Portfolio: ${fb.business_name}` : "Business Portfolio"}
+                    </span>
+                  )}
+                  {fbPages.length === 1 && fb?.access_type === "partial" && (
+                    <span className="rounded-full border border-line bg-bg px-2 py-0.5 font-mono text-[10px] text-subtle">
+                      Partial access
                     </span>
                   )}
                 </div>
@@ -383,10 +404,15 @@ export default function Accounts() {
                 <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-mute">
                   {user.facebook ? (
                     fbPages.length > 1 ? (
-                      <span>Select one or more Pages whenever you schedule a video.</span>
+                      <span>Includes direct Page roles and Meta Business Portfolio assignments.</span>
                     ) : (
                       <>
                         {fb?.category && <span>{fb.category}</span>}
+                        {fb?.can_publish === false && (
+                          <span className="text-amber-300/90">
+                            Viewing access only — ask a Business admin for Create Content permission to publish.
+                          </span>
+                        )}
                         {fb?.link && (
                           <a
                             href={fb.link}
@@ -397,11 +423,11 @@ export default function Accounts() {
                             Open Page <ArrowUpRight size={11} />
                           </a>
                         )}
-                        {!fb && <span>Page authorized for uploads</span>}
+                        {!fb && <span>Page authorized for publishing</span>}
                       </>
                     )
                   ) : (
-                    <span>Publish scheduled videos to any Facebook Pages you administer.</span>
+                    <span>Publish posts, photos, and videos to Pages you manage directly or via Meta Business Portfolio.</span>
                   )}
                 </div>
               </div>
@@ -473,12 +499,34 @@ export default function Accounts() {
                       </span>
                     )}
                     <div className="min-w-0">
-                      <div className="truncate text-sm font-medium text-ink">{pg.name}</div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="truncate text-sm font-medium text-ink">{pg.name}</span>
+                        <span
+                          className={`rounded-full border px-1.5 py-0.5 font-mono text-[10px] leading-none ${
+                            pg.can_publish === false
+                              ? "border-amber-500/40 bg-amber-500/10 text-amber-300"
+                              : "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                          }`}
+                        >
+                          {pg.can_publish === false ? "View only" : "Publish"}
+                        </span>
+                        {pg.source === "business_portfolio" && (
+                          <span className="rounded-full border border-line bg-bg px-1.5 py-0.5 font-mono text-[10px] leading-none text-mute">
+                            {pg.business_name || "Business Portfolio"}
+                          </span>
+                        )}
+                        {pg.access_type === "partial" && (
+                          <span className="rounded-full border border-line bg-bg px-1.5 py-0.5 font-mono text-[10px] leading-none text-subtle">
+                            Partial
+                          </span>
+                        )}
+                      </div>
                       <div className="truncate text-xs text-mute">
                         {[
                           pg.category,
                           pg.followers != null ? `${fmtNum(pg.followers)} followers` : null,
                           pg.likes != null ? `${fmtNum(pg.likes)} likes` : null,
+                          pg.can_publish === false ? "Ask admin for Create Content to publish" : null,
                         ]
                           .filter(Boolean)
                           .join(" · ") || `Page ID ${pg.id}`}
@@ -530,7 +578,28 @@ export default function Accounts() {
                   <Badge s={user.instagram ? "connected" : "disconnected"} />
                   {igAccounts.length > 1 && (
                     <span className="rounded-full border border-line bg-bg px-2 py-0.5 font-mono text-[11px] text-mute">
-                      {igAccounts.length} accounts
+                      {igAccounts.length} accounts · {igAccounts.filter((a) => a.can_publish !== false).length} publishable
+                    </span>
+                  )}
+                  {igAccounts.length === 1 && ig && (
+                    <span
+                      className={`rounded-full border px-2 py-0.5 font-mono text-[10px] ${
+                        ig.can_publish === false
+                          ? "border-amber-500/40 bg-amber-500/10 text-amber-300"
+                          : "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                      }`}
+                    >
+                      {ig.can_publish === false ? "View only" : "Publish access"}
+                    </span>
+                  )}
+                  {igAccounts.length === 1 && ig?.source === "business_portfolio" && (
+                    <span className="rounded-full border border-line bg-bg px-2 py-0.5 font-mono text-[10px] text-mute">
+                      {ig.business_name ? `Portfolio: ${ig.business_name}` : "Business Portfolio"}
+                    </span>
+                  )}
+                  {igAccounts.length === 1 && ig?.access_type === "partial" && (
+                    <span className="rounded-full border border-line bg-bg px-2 py-0.5 font-mono text-[10px] text-subtle">
+                      Partial access
                     </span>
                   )}
                 </div>
@@ -538,10 +607,15 @@ export default function Accounts() {
                 <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-mute">
                   {user.instagram ? (
                     igAccounts.length > 1 ? (
-                      <span>Select one or more Instagram accounts whenever you schedule a Reel.</span>
+                      <span>Includes direct Page links and Meta Business Portfolio Instagram accounts.</span>
                     ) : (
                       <>
                         {ig?.username && <span className="font-mono">@{ig.username}</span>}
+                        {ig?.can_publish === false && (
+                          <span className="text-amber-300/90">
+                            Viewing access only — ask a Business admin for content publishing access.
+                          </span>
+                        )}
                         {ig?.url && (
                           <a
                             href={ig.url}
@@ -552,11 +626,11 @@ export default function Accounts() {
                             Open profile <ArrowUpRight size={11} />
                           </a>
                         )}
-                        {!ig && <span>Account authorized for Reels</span>}
+                        {!ig && <span>Account authorized for publishing</span>}
                       </>
                     )
                   ) : (
-                    <span>Publish scheduled Reels to Instagram Business or Creator accounts linked to your Facebook Pages.</span>
+                    <span>Publish images, Reels, and carousels to Instagram Business or Creator accounts via Pages or Business Portfolio.</span>
                   )}
                 </div>
               </div>
@@ -607,7 +681,7 @@ export default function Accounts() {
               </div>
               <div className="col-span-2 px-5 py-3.5 sm:col-span-1">
                 <div className="text-[11px] text-mute">Linked Facebook Page</div>
-                <div className="mt-1 truncate text-xs text-ink/85">{ig?.page_name || "—"}</div>
+                <div className="mt-1 truncate text-xs text-ink/85">{ig?.page_name || ig?.business_name || "—"}</div>
               </div>
             </div>
           )}
@@ -633,8 +707,29 @@ export default function Accounts() {
                       </span>
                     )}
                     <div className="min-w-0">
-                      <div className="truncate text-sm font-medium text-ink">
-                        {acct.username ? `@${acct.username}` : acct.name}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="truncate text-sm font-medium text-ink">
+                          {acct.username ? `@${acct.username}` : acct.name}
+                        </span>
+                        <span
+                          className={`rounded-full border px-1.5 py-0.5 font-mono text-[10px] leading-none ${
+                            acct.can_publish === false
+                              ? "border-amber-500/40 bg-amber-500/10 text-amber-300"
+                              : "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                          }`}
+                        >
+                          {acct.can_publish === false ? "View only" : "Publish"}
+                        </span>
+                        {acct.source === "business_portfolio" && (
+                          <span className="rounded-full border border-line bg-bg px-1.5 py-0.5 font-mono text-[10px] leading-none text-mute">
+                            {acct.business_name || "Business Portfolio"}
+                          </span>
+                        )}
+                        {acct.access_type === "partial" && (
+                          <span className="rounded-full border border-line bg-bg px-1.5 py-0.5 font-mono text-[10px] leading-none text-subtle">
+                            Partial
+                          </span>
+                        )}
                       </div>
                       <div className="truncate text-xs text-mute">
                         {[
@@ -642,6 +737,7 @@ export default function Accounts() {
                           acct.followers != null ? `${fmtNum(acct.followers)} followers` : null,
                           acct.media_count != null ? `${fmtNum(acct.media_count)} posts` : null,
                           acct.page_name ? `via ${acct.page_name}` : null,
+                          acct.can_publish === false ? "Ask admin for publish access" : null,
                         ]
                           .filter(Boolean)
                           .join(" · ") || `Account ID ${acct.id}`}

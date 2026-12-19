@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { ArrowUpRight, ChevronLeft, ChevronRight, Loader2, Pencil, Plus, RotateCw, Trash2 } from "lucide-react";
 import { api } from "../api.js";
 import { useApp } from "../ctx.js";
-import { Badge, FormatBadge, PageHead, Plats, VideoTile } from "../ui.jsx";
+import { Badge, PageHead, Plats, PostTypeBadge, VideoTile } from "../ui.jsx";
 import EditVideoModal from "../components/EditVideoModal.jsx";
 
 const DOT = {
@@ -237,11 +237,13 @@ export default function Calendar() {
                         format={p.video_format}
                         width={p.video_width}
                         height={p.video_height}
+                        postType={p.post_type}
+                        mediaCount={p.media_count}
                       />
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="truncate text-sm font-medium text-ink">{p.title}</span>
-                          <FormatBadge format={p.video_format} />
+                          <PostTypeBadge postType={p.post_type} videoFormat={p.video_format} mediaCount={p.media_count} />
                         </div>
                         <div className="mt-1 flex items-center gap-2 text-xs text-mute">
                           <span>{hm(p.d)}</span>

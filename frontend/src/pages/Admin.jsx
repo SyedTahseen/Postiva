@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import { api } from "../api.js";
 import { useApp } from "../ctx.js";
-import { Badge, FB, fmt, FormatBadge, GD, IG, Logo, Plats, relTime, TT, VideoTile, YT } from "../ui.jsx";
+import { Badge, FB, fmt, GD, IG, Logo, Plats, PostTypeBadge, relTime, TT, VideoTile, YT } from "../ui.jsx";
 
 function ModalFrame({ title, subtitle, onClose, children }) {
   useEffect(() => {
@@ -540,12 +540,14 @@ function AdminPostRow({ p, onRefresh }) {
           format={p.video_format}
           width={p.video_width}
           height={p.video_height}
+          postType={p.post_type}
+          mediaCount={p.media_count}
         />
 
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className="truncate text-sm font-medium text-ink">{p.title}</span>
-            <FormatBadge format={p.video_format} />
+            <PostTypeBadge postType={p.post_type} videoFormat={p.video_format} mediaCount={p.media_count} />
             <span className="rounded border border-line bg-bg px-1.5 py-0.5 font-mono text-[11px] text-mute">
               @{p.owner_username || "unknown"}
             </span>

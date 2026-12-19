@@ -44,6 +44,16 @@ MAX_DESCRIPTION_CHARS = 5000
 MIN_PASSWORD_LEN = 8
 MAX_PASSWORD_LEN = 128
 MIN_FREE_DISK_BYTES = 512 * 1024 ** 2
+MAX_IMAGE_BYTES = 8 * 1024 * 1024
+MAX_CAROUSEL_ITEMS = 10
+POST_TYPES = ("video", "image", "carousel", "text")
+IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp"}
+IMAGE_MIME = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+}
 VIDEO_EXT = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v"}
 THUMB_EXT = {".jpg", ".jpeg", ".png", ".webp"}
 THUMB_MIME = {
@@ -68,7 +78,10 @@ DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
 DRIVE_SCOPES = [DRIVE_SCOPE]
 YT_READ_SCOPE = "https://www.googleapis.com/auth/youtube.readonly"
 FB_API = "v21.0"
-IG_SCOPES = "instagram_basic,instagram_content_publish,pages_show_list,pages_read_engagement"
+FB_SCOPES = "business_management,pages_show_list,pages_read_engagement,pages_manage_posts,publish_video"
+IG_SCOPES = "business_management,instagram_basic,instagram_content_publish,pages_show_list,pages_read_engagement"
+FB_PUBLISH_TASKS = {"CREATE_CONTENT", "MANAGE"}
+IG_PUBLISH_TASKS = {"CONTENT", "CREATE_CONTENT", "MANAGE"}
 TIKTOK_API = "https://open.tiktokapis.com/v2"
 TIKTOK_SCOPES = E("TIKTOK_SCOPES") or "user.info.basic,video.publish,video.upload"
 TIKTOK_PRIVACY_OPTIONS = ("PUBLIC_TO_EVERYONE", "MUTUAL_FOLLOW_FRIENDS", "FOLLOWER_OF_CREATOR", "SELF_ONLY", "INBOX")
@@ -451,29 +464,155 @@ def fetch_youtube_channel(creds):
         return None
 
 
+def _normalize_tasks(raw):
+    out, seen = [], set()
+    for t in (raw or []):
+        s = str(t or "").strip().upper()
+        if s and s not in seen:
+            seen.add(s)
+            out.append(s)
+    return out
+
+
+def _classify_fb_access(tasks, has_token, explicit_can_publish=None):
+    norm = _normalize_tasks(tasks)
+    if norm:
+        has_pub_task = any(t in FB_PUBLISH_TASKS for t in norm)
+        can_pub = bool(has_token and has_pub_task)
+        access_type = "full" if "MANAGE" in norm else "partial"
+    elif explicit_can_publish is not None:
+        can_pub = bool(has_token and explicit_can_publish)
+        access_type = "full" if can_pub else "partial"
+    else:
+        can_pub = bool(has_token)
+        access_type = "full" if can_pub else "partial"
+    return {
+        "tasks": norm,
+        "can_publish": can_pub,
+        "access_level": "publish" if can_pub else "view",
+        "access_type": access_type,
+    }
+
+
+def _classify_ig_access(tasks, has_token=True, explicit_can_publish=None):
+    norm = _normalize_tasks(tasks)
+    if norm:
+        has_pub_task = any(t in IG_PUBLISH_TASKS for t in norm)
+        can_pub = bool(has_token and has_pub_task)
+        access_type = "full" if "MANAGE" in norm else "partial"
+    elif explicit_can_publish is not None:
+        can_pub = bool(has_token and explicit_can_publish)
+        access_type = "full" if can_pub else "partial"
+    else:
+        can_pub = bool(has_token)
+        access_type = "full" if can_pub else "partial"
+    return {
+        "tasks": norm,
+        "can_publish": can_pub,
+        "access_level": "publish" if can_pub else "view",
+        "access_type": access_type,
+    }
+
+
+def _meta_paginate(url, params, max_pages=10, timeout=20):
+    """Fetch paginated Graph API edge items. Returns list on success, or None if the first call errors."""
+    items = []
+    next_url = url
+    cur_params = dict(params or {})
+    for idx in range(max_pages):
+        try:
+            r = requests.get(next_url, params=cur_params if idx == 0 else None, timeout=timeout).json()
+        except Exception:
+            return None if idx == 0 else items
+        if not isinstance(r, dict) or "error" in r:
+            return None if idx == 0 else items
+        batch = r.get("data")
+        if isinstance(batch, list):
+            items.extend(batch)
+        next_url = (r.get("paging") or {}).get("next")
+        if not next_url:
+            break
+    return items
+
+
+def _fetch_user_businesses(user_token):
+    g_url = f"https://graph.facebook.com/{FB_API}/me/businesses"
+    rows = _meta_paginate(g_url, {"fields": "id,name,permitted_tasks", "limit": 100, "access_token": user_token})
+    if rows is None:
+        rows = _meta_paginate(g_url, {"fields": "id,name", "limit": 100, "access_token": user_token})
+    return [b for b in (rows or []) if isinstance(b, dict) and b.get("id")]
+
+
+def _merge_fb_page_entry(existing, incoming):
+    if not existing:
+        return dict(incoming)
+    merged = dict(existing)
+    for k in ("name", "category", "followers", "likes", "link", "avatar", "synced_at"):
+        if incoming.get(k) is not None and (merged.get(k) is None or merged.get(k) in ("", "Facebook Page")):
+            merged[k] = incoming[k]
+    if incoming.get("access_token") and not merged.get("access_token"):
+        merged["access_token"] = incoming["access_token"]
+    tasks = _normalize_tasks((existing.get("tasks") or []) + (incoming.get("tasks") or []))
+    merged["tasks"] = tasks
+    if incoming.get("business_id") and not merged.get("business_id"):
+        merged["business_id"] = incoming["business_id"]
+    if incoming.get("business_name") and not merged.get("business_name"):
+        merged["business_name"] = incoming["business_name"]
+    if incoming.get("business_relation") and not merged.get("business_relation"):
+        merged["business_relation"] = incoming["business_relation"]
+    if incoming.get("source") == "business_portfolio" or merged.get("business_id"):
+        merged["source"] = "business_portfolio"
+    else:
+        merged["source"] = merged.get("source") or incoming.get("source") or "direct"
+    acc = _classify_fb_access(merged["tasks"], bool(merged.get("access_token")))
+    merged.update(acc)
+    return merged
+
+
+def _normalize_fb_page(pg):
+    entry = dict(pg)
+    entry["id"] = str(entry["id"])
+    entry["name"] = entry.get("name") or "Facebook Page"
+    entry["link"] = entry.get("link") or f"https://facebook.com/{entry['id']}"
+    entry["source"] = entry.get("source") or ("business_portfolio" if entry.get("business_id") else "direct")
+    tasks = _normalize_tasks(entry.get("tasks") or entry.get("permitted_tasks") or [])
+    acc = _classify_fb_access(tasks, bool(entry.get("access_token")), explicit_can_publish=entry.get("can_publish") if not tasks else None)
+    entry.update(acc)
+    return entry
+
+
 def public_fb_page(pg):
     if not pg:
         return None
+    norm = _normalize_fb_page(pg)
     return {
-        "id": pg.get("id"),
-        "name": pg.get("name") or "Facebook Page",
-        "category": pg.get("category"),
-        "followers": pg.get("followers"),
-        "likes": pg.get("likes"),
-        "link": pg.get("link") or (f"https://facebook.com/{pg.get('id')}" if pg.get("id") else None),
-        "avatar": pg.get("avatar"),
-        "synced_at": pg.get("synced_at"),
+        "id": norm.get("id"),
+        "name": norm.get("name") or "Facebook Page",
+        "category": norm.get("category"),
+        "followers": norm.get("followers"),
+        "likes": norm.get("likes"),
+        "link": norm.get("link") or (f"https://facebook.com/{norm.get('id')}" if norm.get("id") else None),
+        "avatar": norm.get("avatar"),
+        "synced_at": norm.get("synced_at"),
+        "can_publish": bool(norm.get("can_publish")),
+        "access_level": norm.get("access_level") or ("publish" if norm.get("can_publish") else "view"),
+        "access_type": norm.get("access_type") or "full",
+        "tasks": norm.get("tasks") or [],
+        "source": norm.get("source") or "direct",
+        "business_id": norm.get("business_id"),
+        "business_name": norm.get("business_name"),
+        "business_relation": norm.get("business_relation"),
     }
 
 
 def user_fb_pages(u):
     raw = u.get("fb_pages") or []
-    out = [dict(p) for p in raw if p and p.get("id") and p.get("access_token")]
+    out = [_normalize_fb_page(p) for p in raw if isinstance(p, dict) and p.get("id")]
     if out:
         return out
     if u.get("fb_page_id") and u.get("fb_page_token"):
         pg = u.get("fb_page") or {}
-        return [{
+        return [_normalize_fb_page({
             "id": u["fb_page_id"],
             "name": pg.get("name") or u.get("fb_page_name") or "Facebook Page",
             "category": pg.get("category"),
@@ -483,7 +622,8 @@ def user_fb_pages(u):
             "avatar": pg.get("avatar"),
             "access_token": u["fb_page_token"],
             "synced_at": pg.get("synced_at"),
-        }]
+            "source": "direct",
+        })]
     return []
 
 
@@ -493,19 +633,20 @@ def get_fb_page_entry(u, page_id=None, strict=False):
         return None
     if page_id:
         for p in pages:
-            if p.get("id") == page_id:
+            if p.get("id") == str(page_id):
                 return p
         return None if strict else pages[0]
     default_id = u.get("fb_page_id")
     if default_id:
         for p in pages:
-            if p.get("id") == default_id:
+            if p.get("id") == str(default_id):
                 return p
-    return pages[0]
+    publishable = [p for p in pages if p.get("can_publish") and p.get("access_token")]
+    return publishable[0] if publishable else pages[0]
 
 
 def sync_fb_default_fields(pages, default_id=None):
-    cleaned = [dict(p) for p in (pages or []) if p and p.get("id") and p.get("access_token")]
+    cleaned = [_normalize_fb_page(p) for p in (pages or []) if isinstance(p, dict) and p.get("id")]
     if not cleaned:
         return {
             "fb_pages": [],
@@ -514,12 +655,17 @@ def sync_fb_default_fields(pages, default_id=None):
             "fb_page_token": None,
             "fb_page": None,
         }
-    active = next((p for p in cleaned if default_id and p.get("id") == default_id), cleaned[0])
+    publishable = [p for p in cleaned if p.get("can_publish") and p.get("access_token")]
+    active = next((p for p in publishable if default_id and p.get("id") == str(default_id)), None)
+    if not active and publishable:
+        active = publishable[0]
+    if not active:
+        active = next((p for p in cleaned if default_id and p.get("id") == str(default_id)), cleaned[0])
     return {
         "fb_pages": cleaned,
         "fb_page_id": active["id"],
         "fb_page_name": active.get("name") or "Facebook Page",
-        "fb_page_token": active["access_token"],
+        "fb_page_token": active.get("access_token") or None,
         "fb_page": public_fb_page(active),
     }
 
@@ -531,15 +677,15 @@ def fetch_facebook_page(page_id, page_token):
         r = requests.get(
             f"https://graph.facebook.com/{FB_API}/{page_id}",
             params={
-                "fields": "id,name,category,followers_count,fan_count,link,picture.type(large)",
+                "fields": "id,name,category,followers_count,fan_count,link,picture.type(large),tasks",
                 "access_token": page_token,
             },
             timeout=15,
         ).json()
         if "error" in r or "id" not in r:
             return None
-        return {
-            "id": r.get("id"),
+        out = {
+            "id": str(r.get("id")),
             "name": r.get("name"),
             "category": r.get("category"),
             "followers": r.get("followers_count"),
@@ -548,75 +694,154 @@ def fetch_facebook_page(page_id, page_token):
             "avatar": (r.get("picture") or {}).get("data", {}).get("url"),
             "synced_at": now_utc(),
         }
+        if r.get("tasks") is not None:
+            out["tasks"] = _normalize_tasks(r.get("tasks"))
+        return out
     except Exception:
         return None
+
+
+def _build_fb_page_item(item, source="direct", business=None, relation=None):
+    pid = str(item["id"])
+    biz_obj = item.get("business") if isinstance(item.get("business"), dict) else None
+    biz_id = (business or {}).get("id") or (biz_obj or {}).get("id")
+    biz_name = (business or {}).get("name") or (biz_obj or {}).get("name")
+    tasks = _normalize_tasks(item.get("tasks") or item.get("permitted_tasks") or [])
+    token = item.get("access_token") or None
+    eff_source = "business_portfolio" if (source == "business_portfolio" or biz_id) else "direct"
+    acc = _classify_fb_access(tasks, bool(token))
+    return {
+        "id": pid,
+        "name": item.get("name") or "Facebook Page",
+        "category": item.get("category"),
+        "followers": item.get("followers_count"),
+        "likes": item.get("fan_count"),
+        "link": item.get("link") or f"https://facebook.com/{pid}",
+        "avatar": (item.get("picture") or {}).get("data", {}).get("url"),
+        "access_token": token,
+        "source": eff_source,
+        "business_id": str(biz_id) if biz_id else None,
+        "business_name": biz_name,
+        "business_relation": relation,
+        "synced_at": now_utc(),
+        **acc,
+    }
 
 
 def fetch_facebook_pages_list(user_token):
     if not user_token:
         return []
-    url = f"https://graph.facebook.com/{FB_API}/me/accounts"
-    full_fields = "id,name,category,access_token,followers_count,fan_count,link,picture.type(large)"
-    fallback_fields = "id,name,category,access_token,picture.type(large)"
+    g_url = f"https://graph.facebook.com/{FB_API}"
+    full_fields = "id,name,category,access_token,tasks,followers_count,fan_count,link,picture.type(large),business{id,name}"
+    mid_fields = "id,name,category,access_token,tasks,picture.type(large)"
+    basic_fields = "id,name,category,access_token,picture.type(large)"
+    biz_full_fields = "id,name,category,access_token,tasks,permitted_tasks,followers_count,fan_count,link,picture.type(large)"
+    biz_mid_fields = "id,name,category,access_token,tasks,picture.type(large)"
+    biz_basic_fields = "id,name,category,picture.type(large)"
 
-    def _fetch(fields):
-        pages = []
-        next_url = url
-        params = {"fields": fields, "limit": 100, "access_token": user_token}
-        for _ in range(5):
-            r = requests.get(next_url, params=params, timeout=20).json()
-            if "error" in r:
-                return None
-            for item in r.get("data") or []:
-                if not item.get("id") or not item.get("access_token"):
-                    continue
-                pages.append({
-                    "id": item["id"],
-                    "name": item.get("name") or "Facebook Page",
-                    "category": item.get("category"),
-                    "followers": item.get("followers_count"),
-                    "likes": item.get("fan_count"),
-                    "link": item.get("link") or f"https://facebook.com/{item['id']}",
-                    "avatar": (item.get("picture") or {}).get("data", {}).get("url"),
-                    "access_token": item["access_token"],
-                    "synced_at": now_utc(),
-                })
-            next_url = (r.get("paging") or {}).get("next")
-            params = None
-            if not next_url:
-                break
-        return pages
+    pages_by_id = {}
 
-    try:
-        res = _fetch(full_fields)
-        if res is None:
-            res = _fetch(fallback_fields) or []
-        return res
-    except Exception:
+    def _add(item, source="direct", business=None, relation=None):
+        if not isinstance(item, dict) or not item.get("id"):
+            return
+        entry = _build_fb_page_item(item, source=source, business=business, relation=relation)
+        pid = entry["id"]
+        pages_by_id[pid] = _merge_fb_page_entry(pages_by_id.get(pid), entry)
+
+    def _fetch_edge(url, field_candidates):
+        for fields in field_candidates:
+            rows = _meta_paginate(url, {"fields": fields, "limit": 100, "access_token": user_token})
+            if rows is not None:
+                return rows
         return []
+
+    for item in _fetch_edge(f"{g_url}/me/accounts", (full_fields, mid_fields, basic_fields)):
+        _add(item, source="direct")
+
+    for biz in _fetch_user_businesses(user_token):
+        biz_id = str(biz["id"])
+        for edge, relation in (("owned_pages", "owned"), ("client_pages", "client")):
+            rows = _fetch_edge(
+                f"{g_url}/{biz_id}/{edge}",
+                (biz_full_fields, biz_mid_fields, biz_basic_fields),
+            )
+            for item in rows:
+                _add(item, source="business_portfolio", business=biz, relation=relation)
+
+    # For Business Portfolio pages returned without a Page token, attempt a direct lookup (non-fatal).
+    for pid, entry in list(pages_by_id.items()):
+        if entry.get("access_token"):
+            continue
+        try:
+            r = requests.get(
+                f"{g_url}/{pid}",
+                params={"fields": "access_token,tasks,permitted_tasks", "access_token": user_token},
+                timeout=15,
+            ).json()
+            if isinstance(r, dict) and "error" not in r:
+                extra_tasks = _normalize_tasks((entry.get("tasks") or []) + (r.get("tasks") or []) + (r.get("permitted_tasks") or []))
+                tok = r.get("access_token") or None
+                entry["tasks"] = extra_tasks
+                if tok:
+                    entry["access_token"] = tok
+                entry.update(_classify_fb_access(extra_tasks, bool(entry.get("access_token"))))
+                pages_by_id[pid] = entry
+        except Exception:
+            pass
+
+    result = list(pages_by_id.values())
+    result.sort(key=lambda p: (0 if p.get("can_publish") else 1, (p.get("name") or "").lower()))
+    return result
+
+
+def _normalize_ig_account(acct):
+    entry = dict(acct)
+    entry["id"] = str(entry["id"])
+    username = (entry.get("username") or "").lstrip("@")
+    entry["username"] = username
+    entry["name"] = entry.get("name") or (f"@{username}" if username else "Instagram Account")
+    entry["url"] = entry.get("url") or (f"https://www.instagram.com/{username}/" if username else None)
+    entry["source"] = entry.get("source") or ("business_portfolio" if entry.get("business_id") else "direct")
+    tasks = _normalize_tasks(entry.get("tasks") or entry.get("permitted_tasks") or [])
+    explicit_pub = entry.get("can_publish") if not tasks else None
+    has_tok = bool(entry.get("access_token") or entry.get("has_token", True))
+    if "access_token" in entry and entry["access_token"] is None and explicit_pub is None and not tasks:
+        has_tok = True
+    acc = _classify_ig_access(tasks, has_token=has_tok, explicit_can_publish=explicit_pub)
+    entry.update(acc)
+    return entry
 
 
 def public_ig_account(acct):
     if not acct:
         return None
-    username = (acct.get("username") or "").lstrip("@")
+    norm = _normalize_ig_account(acct)
+    username = norm.get("username") or ""
     return {
-        "id": acct.get("id"),
+        "id": norm.get("id"),
         "username": username,
-        "name": acct.get("name") or (f"@{username}" if username else "Instagram Account"),
-        "avatar": acct.get("avatar"),
-        "followers": acct.get("followers"),
-        "media_count": acct.get("media_count"),
-        "page_id": acct.get("page_id"),
-        "page_name": acct.get("page_name"),
-        "url": acct.get("url") or (f"https://www.instagram.com/{username}/" if username else None),
-        "synced_at": acct.get("synced_at"),
+        "name": norm.get("name") or (f"@{username}" if username else "Instagram Account"),
+        "avatar": norm.get("avatar"),
+        "followers": norm.get("followers"),
+        "media_count": norm.get("media_count"),
+        "page_id": norm.get("page_id"),
+        "page_name": norm.get("page_name"),
+        "url": norm.get("url") or (f"https://www.instagram.com/{username}/" if username else None),
+        "synced_at": norm.get("synced_at"),
+        "can_publish": bool(norm.get("can_publish")),
+        "access_level": norm.get("access_level") or ("publish" if norm.get("can_publish") else "view"),
+        "access_type": norm.get("access_type") or "full",
+        "tasks": norm.get("tasks") or [],
+        "source": norm.get("source") or "direct",
+        "business_id": norm.get("business_id"),
+        "business_name": norm.get("business_name"),
+        "business_relation": norm.get("business_relation"),
     }
 
 
 def user_ig_accounts(u):
     raw = u.get("ig_accounts") or []
-    return [dict(a) for a in raw if a and a.get("id")]
+    return [_normalize_ig_account(a) for a in raw if isinstance(a, dict) and a.get("id")]
 
 
 def get_ig_account_entry(u, ig_id=None, strict=False):
@@ -625,70 +850,157 @@ def get_ig_account_entry(u, ig_id=None, strict=False):
         return None
     if ig_id:
         for a in accts:
-            if a.get("id") == ig_id:
+            if a.get("id") == str(ig_id):
                 return a
         return None if strict else accts[0]
-    return accts[0]
+    publishable = [a for a in accts if a.get("can_publish")]
+    return publishable[0] if publishable else accts[0]
+
+
+def _merge_ig_entry(existing, incoming):
+    if not existing:
+        return dict(incoming)
+    merged = dict(existing)
+    for k in ("username", "name", "avatar", "followers", "media_count", "page_id", "page_name", "url", "synced_at"):
+        if incoming.get(k) is not None and not merged.get(k):
+            merged[k] = incoming[k]
+    if incoming.get("access_token") and not merged.get("access_token"):
+        merged["access_token"] = incoming["access_token"]
+    tasks = _normalize_tasks((existing.get("tasks") or []) + (incoming.get("tasks") or []))
+    merged["tasks"] = tasks
+    if incoming.get("business_id") and not merged.get("business_id"):
+        merged["business_id"] = incoming["business_id"]
+    if incoming.get("business_name") and not merged.get("business_name"):
+        merged["business_name"] = incoming["business_name"]
+    if incoming.get("business_relation") and not merged.get("business_relation"):
+        merged["business_relation"] = incoming["business_relation"]
+    if incoming.get("source") == "business_portfolio" or merged.get("business_id"):
+        merged["source"] = "business_portfolio"
+    else:
+        merged["source"] = merged.get("source") or incoming.get("source") or "direct"
+    # If ANY discovery path grants publish access, preserve publishability.
+    if existing.get("can_publish") or incoming.get("can_publish"):
+        merged["can_publish"] = True
+        merged["access_level"] = "publish"
+        merged["access_type"] = "full" if ("MANAGE" in tasks or existing.get("access_type") == "full" or incoming.get("access_type") == "full") else "partial"
+    else:
+        merged.update(_classify_ig_access(tasks, has_token=True, explicit_can_publish=False))
+    return merged
 
 
 def fetch_instagram_accounts_list(user_token):
     if not user_token:
         return []
-    url = f"https://graph.facebook.com/{FB_API}/me/accounts"
-    full_fields = (
-        "id,name,access_token,"
+    g_url = f"https://graph.facebook.com/{FB_API}"
+    page_full_fields = (
+        "id,name,access_token,tasks,business{id,name},"
         "instagram_business_account{id,username,name,profile_picture_url,followers_count,media_count},"
         "connected_instagram_account{id,username,name,profile_picture_url,followers_count,media_count}"
     )
-    fallback_fields = (
-        "id,name,access_token,"
-        "instagram_business_account{id,username,name,profile_picture_url}"
+    page_mid_fields = (
+        "id,name,access_token,tasks,"
+        "instagram_business_account{id,username,name,profile_picture_url,followers_count,media_count},"
+        "connected_instagram_account{id,username,name,profile_picture_url,followers_count,media_count}"
     )
+    page_basic_fields = (
+        "id,name,access_token,"
+        "instagram_business_account{id,username,name,profile_picture_url},"
+        "connected_instagram_account{id,username,name,profile_picture_url}"
+    )
+    ig_full_fields = "id,username,name,profile_picture_url,followers_count,media_count,tasks"
+    ig_basic_fields = "id,username,name,profile_picture_url"
 
-    def _fetch(fields):
-        accounts = []
-        seen = set()
-        next_url = url
-        params = {"fields": fields, "limit": 100, "access_token": user_token}
-        for _ in range(5):
-            r = requests.get(next_url, params=params, timeout=20).json()
-            if "error" in r:
-                return None
-            for page in r.get("data") or []:
-                ig = page.get("instagram_business_account") or page.get("connected_instagram_account")
-                if not ig or not ig.get("id"):
-                    continue
-                ig_id = str(ig["id"])
-                if ig_id in seen:
-                    continue
-                seen.add(ig_id)
-                username = (ig.get("username") or "").lstrip("@")
-                accounts.append({
-                    "id": ig_id,
-                    "username": username,
-                    "name": ig.get("name") or (f"@{username}" if username else "Instagram Account"),
-                    "avatar": ig.get("profile_picture_url"),
-                    "followers": ig.get("followers_count"),
-                    "media_count": ig.get("media_count"),
-                    "page_id": page.get("id"),
-                    "page_name": page.get("name") or "Facebook Page",
-                    "url": f"https://www.instagram.com/{username}/" if username else None,
-                    "access_token": page.get("access_token"),
-                    "synced_at": now_utc(),
-                })
-            next_url = (r.get("paging") or {}).get("next")
-            params = None
-            if not next_url:
-                break
-        return accounts
+    accounts_by_id = {}
 
-    try:
-        res = _fetch(full_fields)
-        if res is None:
-            res = _fetch(fallback_fields) or []
-        return res
-    except Exception:
+    def _add_ig(ig, page=None, source="direct", business=None, relation=None, tasks=None):
+        if not isinstance(ig, dict) or not ig.get("id"):
+            return
+        ig_id = str(ig["id"])
+        username = (ig.get("username") or "").lstrip("@")
+        biz_obj = (page or {}).get("business") if isinstance((page or {}).get("business"), dict) else None
+        biz_id = (business or {}).get("id") or (biz_obj or {}).get("id")
+        biz_name = (business or {}).get("name") or (biz_obj or {}).get("name")
+        raw_tasks = tasks if tasks is not None else (
+            (page or {}).get("tasks")
+            or (page or {}).get("permitted_tasks")
+            or ig.get("tasks")
+            or ig.get("permitted_tasks")
+            or []
+        )
+        norm_tasks = _normalize_tasks(raw_tasks)
+        eff_source = "business_portfolio" if (source == "business_portfolio" or biz_id) else "direct"
+        if page is not None:
+            # Linked via Facebook Page: publishing IG content requires CREATE_CONTENT or MANAGE on the Page (when tasks returned).
+            page_acc = _classify_fb_access(norm_tasks, has_token=bool(page.get("access_token") or user_token))
+            can_pub = page_acc["can_publish"]
+            acc = {
+                "tasks": norm_tasks,
+                "can_publish": can_pub,
+                "access_level": "publish" if can_pub else "view",
+                "access_type": page_acc["access_type"],
+            }
+        else:
+            acc = _classify_ig_access(norm_tasks, has_token=bool(user_token))
+        entry = {
+            "id": ig_id,
+            "username": username,
+            "name": ig.get("name") or (f"@{username}" if username else "Instagram Account"),
+            "avatar": ig.get("profile_picture_url"),
+            "followers": ig.get("followers_count"),
+            "media_count": ig.get("media_count"),
+            "page_id": str(page["id"]) if page and page.get("id") else None,
+            "page_name": (page or {}).get("name") or (None if not page else "Facebook Page"),
+            "url": f"https://www.instagram.com/{username}/" if username else None,
+            "access_token": (page or {}).get("access_token") or None,
+            "source": eff_source,
+            "business_id": str(biz_id) if biz_id else None,
+            "business_name": biz_name,
+            "business_relation": relation,
+            "synced_at": now_utc(),
+            **acc,
+        }
+        accounts_by_id[ig_id] = _merge_ig_entry(accounts_by_id.get(ig_id), entry)
+
+    def _fetch_edge(url, field_candidates):
+        for fields in field_candidates:
+            rows = _meta_paginate(url, {"fields": fields, "limit": 100, "access_token": user_token})
+            if rows is not None:
+                return rows
         return []
+
+    for page in _fetch_edge(f"{g_url}/me/accounts", (page_full_fields, page_mid_fields, page_basic_fields)):
+        ig = page.get("instagram_business_account") or page.get("connected_instagram_account")
+        if ig and ig.get("id"):
+            _add_ig(ig, page=page, source="direct")
+
+    for biz in _fetch_user_businesses(user_token):
+        biz_id = str(biz["id"])
+        # 1) IG accounts connected to Business Portfolio owned/client Facebook Pages
+        for edge, relation in (("owned_pages", "owned"), ("client_pages", "client")):
+            rows = _fetch_edge(
+                f"{g_url}/{biz_id}/{edge}",
+                (page_mid_fields, page_basic_fields),
+            )
+            for page in rows:
+                ig = page.get("instagram_business_account") or page.get("connected_instagram_account")
+                if ig and ig.get("id"):
+                    _add_ig(ig, page=page, source="business_portfolio", business=biz, relation=relation)
+
+        # 2) IG accounts directly assigned to the Business Portfolio
+        for ig_edge, relation in (
+            ("owned_instagram_assets", "owned"),
+            ("client_instagram_assets", "client"),
+            ("instagram_accounts", "owned"),
+            ("owned_instagram_accounts", "owned"),
+            ("client_instagram_accounts", "client"),
+        ):
+            rows = _fetch_edge(f"{g_url}/{biz_id}/{ig_edge}", (ig_full_fields, ig_basic_fields))
+            for ig in rows:
+                _add_ig(ig, page=None, source="business_portfolio", business=biz, relation=relation)
+
+    result = list(accounts_by_id.values())
+    result.sort(key=lambda a: (0 if a.get("can_publish") else 1, (a.get("username") or a.get("name") or "").lower()))
+    return result
 
 
 def tiktok_scopes_of(u):
@@ -1126,12 +1438,124 @@ def thumb_signature(post_id, thumb_filename):
     return hmac.new(key, msg, hashlib.sha256).hexdigest()[:24]
 
 
+def item_signature(post_id, idx, filename):
+    key = (app.secret_key or "postiva").encode("utf-8")
+    msg = f"item:{post_id}:{idx}:{filename}".encode("utf-8")
+    return hmac.new(key, msg, hashlib.sha256).hexdigest()[:24]
+
+
+def validate_http_url(raw):
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    parts = urlsplit(s)
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        raise ValueError("Enter a valid link starting with http:// or https://.")
+    return s[:1000]
+
+
+def _is_valid_image_bytes(head):
+    is_jpeg = head.startswith(b"\xff\xd8\xff")
+    is_png = head.startswith(b"\x89PNG\r\n\x1a\n")
+    is_webp = head[:4] == b"RIFF" and head[8:12] == b"WEBP"
+    return is_jpeg or is_png or is_webp
+
+
+def save_media_item_file(file_storage, allow_video=True):
+    orig = os.path.basename(file_storage.filename or "")
+    ext = os.path.splitext(orig)[1].lower()
+    if ext in IMAGE_EXT:
+        data = file_storage.read(MAX_IMAGE_BYTES + 1)
+        if not data:
+            raise ValueError(f"Image \"{orig or 'file'}\" is empty.")
+        if len(data) > MAX_IMAGE_BYTES:
+            raise ValueError(f"Image \"{orig or 'file'}\" must be 8 MB or smaller.")
+        if not _is_valid_image_bytes(data[:16]):
+            raise ValueError(f"\"{orig or 'file'}\" is not a valid JPG, PNG, or WEBP image.")
+        saved_name = uuid.uuid4().hex + ext
+        full_path = os.path.join(UPLOADS, saved_name)
+        with open(full_path, "wb") as fh:
+            fh.write(data)
+        w, h = read_image_size(full_path)
+        return {
+            "filename": saved_name,
+            "original_name": orig or saved_name,
+            "mime_type": IMAGE_MIME.get(ext, "image/jpeg"),
+            "kind": "image",
+            "width": w,
+            "height": h,
+        }
+    if allow_video and ext in VIDEO_EXT:
+        saved_name = uuid.uuid4().hex + ext
+        full_path = os.path.join(UPLOADS, saved_name)
+        file_storage.save(full_path)
+        if os.path.getsize(full_path) <= 0:
+            try:
+                os.remove(full_path)
+            except OSError:
+                pass
+            raise ValueError(f"Video \"{orig or 'file'}\" is empty.")
+        return {
+            "filename": saved_name,
+            "original_name": orig or saved_name,
+            "mime_type": EXT_TO_MIME.get(ext, "video/mp4"),
+            "kind": "video",
+            "width": None,
+            "height": None,
+        }
+    allowed_msg = "JPG, PNG, WEBP, MP4, MOV, or WEBM" if allow_video else "JPG, PNG, or WEBP"
+    raise ValueError(f"Unsupported file \"{orig or 'file'}\". Choose {allowed_msg}.")
+
+
+def remove_media_items(items):
+    for item in (items or []):
+        fname = (item or {}).get("filename") if isinstance(item, dict) else None
+        if fname:
+            safe_path = safe_join(UPLOADS, os.path.basename(fname))
+            if safe_path:
+                try:
+                    os.remove(safe_path)
+                except OSError:
+                    pass
+
+
+def post_media_items_public(p):
+    pid = str(p["_id"])
+    out = []
+    for idx, item in enumerate(p.get("media_items") or []):
+        if not isinstance(item, dict) or not item.get("filename"):
+            continue
+        fname = os.path.basename(item["filename"])
+        exists = os.path.isfile(os.path.join(UPLOADS, fname))
+        url = f"/media/item/{pid}/{idx}/{item_signature(pid, idx, fname)}" if exists else None
+        out.append({
+            "index": idx,
+            "kind": item.get("kind") or "image",
+            "mime_type": item.get("mime_type") or "image/jpeg",
+            "original_name": item.get("original_name") or fname,
+            "width": parse_pos_int(item.get("width")),
+            "height": parse_pos_int(item.get("height")),
+            "url": url,
+        })
+    return out
+
+
 def post_thumbnail_url(p):
     tf = p.get("thumbnail_filename")
     if not tf or not os.path.isfile(os.path.join(THUMBS, tf)):
         return None
     pid = str(p["_id"])
     return f"/media/thumb/{pid}/{thumb_signature(pid, tf)}"
+
+
+def post_preview_url(p):
+    thumb = post_thumbnail_url(p)
+    if thumb:
+        return thumb
+    for item in post_media_items_public(p):
+        if item.get("kind") == "image" and item.get("url"):
+            return item["url"]
+    return None
 
 
 def save_thumbnail_file(file_storage):
@@ -1143,10 +1567,7 @@ def save_thumbnail_file(file_storage):
         raise ValueError("Thumbnail image is empty.")
     if len(data) > MAX_THUMB_BYTES:
         raise ValueError("Thumbnail image must be 2 MB or smaller.")
-    is_jpeg = data.startswith(b"\xff\xd8\xff")
-    is_png = data.startswith(b"\x89PNG\r\n\x1a\n")
-    is_webp = data[:4] == b"RIFF" and data[8:12] == b"WEBP"
-    if not (is_jpeg or is_png or is_webp):
+    if not _is_valid_image_bytes(data[:16]):
         raise ValueError("That file is not a valid JPG, PNG, or WEBP image.")
     saved_name = uuid.uuid4().hex + ext
     with open(os.path.join(THUMBS, saved_name), "wb") as fh:
@@ -1276,11 +1697,19 @@ def post_json(p, owner_username=None):
     yt_targets = post_yt_targets(p)
     fb_targets = post_fb_targets(p)
     ig_targets = post_ig_targets(p)
+    post_type = p.get("post_type") or "video"
+    if post_type not in POST_TYPES:
+        post_type = "video"
+    media_public = post_media_items_public(p)
     thumb_url = post_thumbnail_url(p)
+    preview_url = thumb_url or next((m["url"] for m in media_public if m.get("kind") == "image" and m.get("url")), None)
     tf = p.get("thumbnail_filename")
     thumb_path = os.path.join(THUMBS, tf) if tf else None
     vid_w = parse_pos_int(p.get("video_width"))
     vid_h = parse_pos_int(p.get("video_height"))
+    if (not vid_w or not vid_h) and media_public:
+        vid_w = media_public[0].get("width")
+        vid_h = media_public[0].get("height")
     vid_dur = parse_pos_duration(p.get("duration_sec"))
     vid_fmt = classify_video_format(
         vid_w, vid_h, explicit=p.get("video_format"), platforms=p.get("platforms"), thumb_path=thumb_path
@@ -1290,6 +1719,11 @@ def post_json(p, owner_username=None):
         "user_id": p.get("user_id"),
         "title": p["title"],
         "description": p.get("description", ""),
+        "post_type": post_type,
+        "media_items": media_public,
+        "media_count": len(media_public),
+        "fb_link": p.get("fb_link") or "",
+        "ig_media_type": p.get("ig_media_type") or ("IMAGE" if post_type == "image" else "CAROUSEL" if post_type == "carousel" else "REELS"),
         "platforms": p["platforms"],
         "publish_at": p["publish_at"],
         "status": p["status"],
@@ -1297,7 +1731,8 @@ def post_json(p, owner_username=None):
         "source": p.get("source", "upload"),
         "drive_file_id": p.get("drive_file_id"),
         "original_name": p.get("original_name") or p.get("filename") or "",
-        "thumbnail_url": thumb_url,
+        "thumbnail_url": preview_url,
+        "custom_thumbnail_url": thumb_url,
         "has_thumbnail": bool(thumb_url),
         "video_width": vid_w,
         "video_height": vid_h,
@@ -1331,6 +1766,27 @@ def serve_thumbnail(pid, sig):
     if not os.path.isfile(os.path.join(THUMBS, tf)):
         return err("Not found.", 404)
     resp = send_from_directory(THUMBS, tf)
+    resp.headers["Cache-Control"] = "public, max-age=86400"
+    return resp
+
+
+@app.get("/media/item/<pid>/<int:idx>/<sig>")
+def serve_media_item(pid, idx, sig):
+    try:
+        oid = ObjectId(pid)
+    except InvalidId:
+        return err("Not found.", 404)
+    p = posts.find_one({"_id": oid}, {"media_items": 1})
+    items = (p or {}).get("media_items") or []
+    if idx < 0 or idx >= len(items) or not isinstance(items[idx], dict):
+        return err("Not found.", 404)
+    fname = os.path.basename(str(items[idx].get("filename") or ""))
+    if not fname or not hmac.compare_digest(str(sig or ""), item_signature(pid, idx, fname)):
+        return err("Not found.", 404)
+    full = safe_join(UPLOADS, fname)
+    if not full or not os.path.isfile(full):
+        return err("Not found.", 404)
+    resp = send_from_directory(UPLOADS, fname, mimetype=items[idx].get("mime_type") or None)
     resp.headers["Cache-Control"] = "public, max-age=86400"
     return resp
 
@@ -1384,10 +1840,11 @@ def api_refresh_accounts():
         changed_fb = False
         for pg in fb_entries:
             updated_pg = dict(pg)
-            info = fetch_facebook_page(pg["id"], pg["access_token"])
-            if info:
-                updated_pg.update(info)
-                changed_fb = True
+            if pg.get("access_token"):
+                info = fetch_facebook_page(pg["id"], pg["access_token"])
+                if info:
+                    updated_pg.update(info)
+                    changed_fb = True
             refreshed_fb.append(updated_pg)
         if changed_fb or not u.get("fb_pages"):
             updates.update(sync_fb_default_fields(refreshed_fb, default_id=u.get("fb_page_id")))
@@ -1559,7 +2016,7 @@ def parse_bool_flag(raw, default=True):
     return default
 
 
-def resolve_post_destinations(u, plats_in, yt_ids_in, fb_ids_in, ig_ids_in=None):
+def resolve_post_destinations(u, plats_in, yt_ids_in, fb_ids_in, ig_ids_in=None, post_type="video"):
     plats = []
     for p in plats_in or []:
         if p in VALID_PLATFORMS and p not in plats:
@@ -1574,6 +2031,16 @@ def resolve_post_destinations(u, plats_in, yt_ids_in, fb_ids_in, ig_ids_in=None)
         plats.append("facebook")
     if ig_ids and "instagram" not in plats:
         plats.append("instagram")
+
+    if post_type == "text":
+        bad = [p for p in plats if p != "facebook"]
+        if bad:
+            return None, None, None, None, "Text & link posts can only be published to Facebook Pages."
+    elif post_type in ("image", "carousel"):
+        bad = [p for p in plats if p not in ("facebook", "instagram")]
+        if bad:
+            label = "Image" if post_type == "image" else "Carousel"
+            return None, None, None, None, f"{label} posts are supported for Facebook Pages and Instagram only."
 
     yt_targets = []
     if "youtube" in plats:
@@ -1593,12 +2060,20 @@ def resolve_post_destinations(u, plats_in, yt_ids_in, fb_ids_in, ig_ids_in=None)
         pages = user_fb_pages(u)
         if not pages:
             return None, None, None, None, "Connect Facebook first."
+        publishable_pages = [pg for pg in pages if pg.get("can_publish") and pg.get("access_token")]
         pg_map = {pg["id"]: pg for pg in pages}
-        chosen_ids = fb_ids if fb_ids else [pages[0]["id"]]
+        if fb_ids:
+            chosen_ids = fb_ids
+        elif publishable_pages:
+            chosen_ids = [publishable_pages[0]["id"]]
+        else:
+            return None, None, None, None, "All connected Facebook Pages have viewing access only. Ask a Business admin for Create Content permission to publish."
         for pid in chosen_ids:
             pg = pg_map.get(pid)
             if not pg:
                 return None, None, None, None, "One of the selected Facebook Pages is not connected."
+            if not pg.get("can_publish") or not pg.get("access_token"):
+                return None, None, None, None, f"\"{pg.get('name') or 'Facebook Page'}\" has viewing access only and cannot be published to."
             fb_targets.append({"id": pg["id"], "name": pg.get("name") or "Facebook Page"})
 
     ig_targets = []
@@ -1606,12 +2081,21 @@ def resolve_post_destinations(u, plats_in, yt_ids_in, fb_ids_in, ig_ids_in=None)
         accts = user_ig_accounts(u)
         if not accts:
             return None, None, None, None, "Connect Instagram first."
+        publishable_igs = [a for a in accts if a.get("can_publish")]
         ig_map = {a["id"]: a for a in accts}
-        chosen_ids = ig_ids if ig_ids else [accts[0]["id"]]
+        if ig_ids:
+            chosen_ids = ig_ids
+        elif publishable_igs:
+            chosen_ids = [publishable_igs[0]["id"]]
+        else:
+            return None, None, None, None, "All connected Instagram accounts have viewing access only. Ask a Business admin for content publishing access."
         for iid in chosen_ids:
             acct = ig_map.get(iid)
             if not acct:
                 return None, None, None, None, "One of the selected Instagram accounts is not connected."
+            if not acct.get("can_publish"):
+                disp = f"@{acct['username']}" if acct.get("username") else (acct.get("name") or "Instagram")
+                return None, None, None, None, f"\"{disp}\" has viewing access only and cannot be published to."
             ig_targets.append({
                 "id": acct["id"],
                 "username": (acct.get("username") or "").lstrip("@"),
@@ -1630,6 +2114,9 @@ def resolve_post_destinations(u, plats_in, yt_ids_in, fb_ids_in, ig_ids_in=None)
 @approved_required
 def api_new_post():
     u = me()
+    post_type = str(request.form.get("post_type") or "video").strip().lower()
+    if post_type not in POST_TYPES:
+        return err("Unsupported post type.")
     f = request.files.get("video")
     drive_ref = (request.form.get("drive_file_id") or request.form.get("drive_url") or "").strip()
     plats_raw = request.form.getlist("platforms")
@@ -1644,23 +2131,28 @@ def api_new_post():
     ig_ids_raw = request.form.getlist("ig_account_ids") or ([request.form.get("ig_account_id")] if request.form.get("ig_account_id") else [])
 
     try:
+        fb_link = validate_http_url(request.form.get("fb_link"))
+    except ValueError as e:
+        return err(str(e))
+
+    try:
         when = parse_publish_utc(request.form.get("publish_at_utc"))
     except Exception:
         return err("Pick a valid date and time.")
 
     if not title:
-        return err("Add a title. A title is required for every video.")
+        return err("Add a title. A title is required for every post.")
     title = title[:100]
 
     plats, yt_targets, fb_targets, ig_targets, dest_err = resolve_post_destinations(
-        u, plats_raw, yt_ids_raw, fb_ids_raw, ig_ids_raw
+        u, plats_raw, yt_ids_raw, fb_ids_raw, ig_ids_raw, post_type=post_type
     )
     if dest_err:
         return err(dest_err)
 
     thumb_file = request.files.get("thumbnail")
     thumb_name = None
-    if thumb_file and thumb_file.filename:
+    if thumb_file and thumb_file.filename and post_type == "video":
         try:
             thumb_name = save_thumbnail_file(thumb_file)
         except ValueError as e:
@@ -1672,34 +2164,79 @@ def api_new_post():
     vid_format_raw = (request.form.get("video_format") or "").strip().lower()
 
     drive_file_id = None
-    if f and f.filename:
-        ext = os.path.splitext(f.filename)[1].lower()
-        if ext not in VIDEO_EXT:
+    name = None
+    orig_name = ""
+    source = "upload"
+    media_items = []
+    ig_media_type = "REELS"
+
+    if post_type == "video":
+        if f and f.filename:
+            ext = os.path.splitext(f.filename)[1].lower()
+            if ext not in VIDEO_EXT:
+                remove_thumbnail_file(thumb_name)
+                return err("Choose a video file (mp4, mov, avi, mkv, webm).")
+            name = uuid.uuid4().hex + ext
+            f.save(os.path.join(UPLOADS, name))
+            orig_name = f.filename
+            source = "upload"
+        elif drive_ref:
+            try:
+                info = inspect_drive_video(u, drive_ref)
+                name = None
+                orig_name = info["name"]
+                drive_file_id = info["file_id"]
+                source = "drive"
+                vid_width = info.get("width") or vid_width
+                vid_height = info.get("height") or vid_height
+                vid_duration = info.get("duration_sec") or vid_duration
+            except ValueError as e:
+                remove_thumbnail_file(thumb_name)
+                return err(str(e))
+            except Exception as e:
+                remove_thumbnail_file(thumb_name)
+                return err(f"Google Drive check failed: {safe_err(e, 200)}")
+        else:
             remove_thumbnail_file(thumb_name)
-            return err("Choose a video file (mp4, mov, avi, mkv, webm).")
-        name = uuid.uuid4().hex + ext
-        f.save(os.path.join(UPLOADS, name))
-        orig_name = f.filename
-        source = "upload"
-    elif drive_ref:
+            return err("Choose a video file or select one from Google Drive.")
+        ig_media_type = "REELS"
+    elif post_type == "image":
+        raw_img = request.files.get("image") or (request.files.getlist("media") or [None])[0]
+        if not raw_img or not raw_img.filename:
+            return err("Choose an image file (JPG, PNG, or WEBP).")
         try:
-            info = inspect_drive_video(u, drive_ref)
-            name = None
-            orig_name = info["name"]
-            drive_file_id = info["file_id"]
-            source = "drive"
-            vid_width = info.get("width") or vid_width
-            vid_height = info.get("height") or vid_height
-            vid_duration = info.get("duration_sec") or vid_duration
+            saved_item = save_media_item_file(raw_img, allow_video=False)
         except ValueError as e:
-            remove_thumbnail_file(thumb_name)
             return err(str(e))
-        except Exception as e:
-            remove_thumbnail_file(thumb_name)
-            return err(f"Google Drive check failed: {safe_err(e, 200)}")
+        media_items = [saved_item]
+        orig_name = saved_item["original_name"]
+        vid_width = saved_item.get("width") or vid_width
+        vid_height = saved_item.get("height") or vid_height
+        ig_media_type = "IMAGE"
+    elif post_type == "carousel":
+        uploads_list = [fs for fs in request.files.getlist("media") if fs and fs.filename]
+        if len(uploads_list) < 2:
+            return err("Carousel posts require at least 2 images or videos.")
+        if len(uploads_list) > MAX_CAROUSEL_ITEMS:
+            return err(f"Carousel posts support up to {MAX_CAROUSEL_ITEMS} items.")
+        try:
+            for fs in uploads_list:
+                media_items.append(save_media_item_file(fs, allow_video=True))
+        except ValueError as e:
+            remove_media_items(media_items)
+            return err(str(e))
+        if "facebook" in plats and any(m.get("kind") == "video" for m in media_items):
+            remove_media_items(media_items)
+            return err("Facebook multi-photo posts support images only. Remove videos from the carousel or post to Instagram only.")
+        orig_name = f"{len(media_items)} carousel items"
+        vid_width = media_items[0].get("width") or vid_width
+        vid_height = media_items[0].get("height") or vid_height
+        ig_media_type = "CAROUSEL"
     else:
-        remove_thumbnail_file(thumb_name)
-        return err("Choose a video file or select one from Google Drive.")
+        # Facebook text / link post
+        source = "text"
+        orig_name = fb_link or "Text post"
+        ig_media_type = None
 
     thumb_path = os.path.join(THUMBS, thumb_name) if thumb_name else None
     vid_format = classify_video_format(
@@ -1708,6 +2245,10 @@ def api_new_post():
 
     r = posts.insert_one({
         "user_id": session["uid"],
+        "post_type": post_type,
+        "media_items": media_items,
+        "fb_link": fb_link,
+        "ig_media_type": ig_media_type,
         "filename": name,
         "original_name": orig_name,
         "drive_file_id": drive_file_id,
@@ -1751,9 +2292,13 @@ def api_update_post(pid):
     if not p:
         return err("Not found.", 404)
     if p["status"] == "posting":
-        return err("This video is uploading right now.")
+        return err("This post is publishing right now.")
     if p["status"] == "done":
-        return err("Published videos cannot be edited.")
+        return err("Published posts cannot be edited.")
+
+    post_type = p.get("post_type") or "video"
+    if post_type not in POST_TYPES:
+        post_type = "video"
 
     existing_yt_ids = [t["id"] for t in post_yt_targets(p)]
     existing_fb_ids = [t["id"] for t in post_fb_targets(p)]
@@ -1763,6 +2308,7 @@ def api_update_post(pid):
     if is_multipart:
         title = request.form.get("title", p["title"]).strip()
         description = request.form.get("description", p.get("description", ""))
+        fb_link_raw = request.form.get("fb_link") if "fb_link" in request.form else p.get("fb_link")
         plats_raw = request.form.getlist("platforms") if "platforms" in request.form else p["platforms"]
         publish_raw = request.form.get("publish_at_utc")
         new_file = request.files.get("video")
@@ -1797,6 +2343,7 @@ def api_update_post(pid):
         d = request.get_json(silent=True) or {}
         title = str(d.get("title", p["title"])).strip()
         description = str(d.get("description", p.get("description", "")))
+        fb_link_raw = d.get("fb_link") if "fb_link" in d else p.get("fb_link")
         plats_raw = d.get("platforms", p["platforms"])
         publish_raw = d.get("publish_at_utc")
         new_file = None
@@ -1829,14 +2376,22 @@ def api_update_post(pid):
             ig_ids_raw = existing_ig_ids if "instagram" in (plats_raw or []) else []
 
     if not title:
-        return err("Add a title. A title is required for every video.")
+        return err("Add a title. A title is required for every post.")
     title = title[:100]
 
+    try:
+        fb_link = validate_http_url(fb_link_raw)
+    except ValueError as e:
+        return err(str(e))
+
     plats, yt_targets, fb_targets, ig_targets, dest_err = resolve_post_destinations(
-        u, plats_raw, yt_ids_raw, fb_ids_raw, ig_ids_raw
+        u, plats_raw, yt_ids_raw, fb_ids_raw, ig_ids_raw, post_type=post_type
     )
     if dest_err:
         return err(dest_err)
+
+    if post_type == "carousel" and "facebook" in plats and any(m.get("kind") == "video" for m in (p.get("media_items") or [])):
+        return err("Facebook multi-photo posts support images only.")
 
     when = p["publish_at"]
     if publish_raw:
@@ -1848,6 +2403,7 @@ def api_update_post(pid):
     updates = {
         "title": title,
         "description": description[:MAX_DESCRIPTION_CHARS],
+        "fb_link": fb_link,
         "platforms": plats,
         "publish_at": when,
         "yt_targets": yt_targets,
@@ -1865,23 +2421,24 @@ def api_update_post(pid):
 
     old_thumb = None
     new_thumb_name = None
-    if new_thumb and new_thumb.filename:
-        try:
-            new_thumb_name = save_thumbnail_file(new_thumb)
-        except ValueError as e:
-            return err(str(e))
-        old_thumb = p.get("thumbnail_filename")
-        updates["thumbnail_filename"] = new_thumb_name
-    elif remove_thumb:
-        old_thumb = p.get("thumbnail_filename")
-        updates["thumbnail_filename"] = None
+    if post_type == "video":
+        if new_thumb and new_thumb.filename:
+            try:
+                new_thumb_name = save_thumbnail_file(new_thumb)
+            except ValueError as e:
+                return err(str(e))
+            old_thumb = p.get("thumbnail_filename")
+            updates["thumbnail_filename"] = new_thumb_name
+        elif remove_thumb:
+            old_thumb = p.get("thumbnail_filename")
+            updates["thumbnail_filename"] = None
 
     old_filename = None
     video_replaced = False
     eff_w = p.get("video_width")
     eff_h = p.get("video_height")
     eff_dur = p.get("duration_sec")
-    if new_file and new_file.filename:
+    if post_type == "video" and new_file and new_file.filename:
         ext = os.path.splitext(new_file.filename)[1].lower()
         if ext not in VIDEO_EXT:
             remove_thumbnail_file(new_thumb_name)
@@ -1900,7 +2457,7 @@ def api_update_post(pid):
         updates["video_height"] = eff_h
         updates["duration_sec"] = eff_dur
         video_replaced = True
-    elif drive_ref:
+    elif post_type == "video" and drive_ref:
         try:
             info = inspect_drive_video(u, drive_ref)
         except ValueError as e:
@@ -1952,7 +2509,7 @@ def api_update_post(pid):
     )
     if not updated:
         remove_thumbnail_file(new_thumb_name)
-        return err("Video status changed while editing.", 409)
+        return err("Post status changed while editing.", 409)
 
     if old_filename and old_filename != updates.get("filename"):
         try:
@@ -1972,12 +2529,13 @@ def api_delete_post(pid):
     if not p:
         return err("Not found.", 404)
     if p["status"] == "posting":
-        return err("This video is uploading right now.")
+        return err("This post is publishing right now.")
     if p.get("filename"):
         try:
             os.remove(os.path.join(UPLOADS, p["filename"]))
         except OSError:
             pass
+    remove_media_items(p.get("media_items"))
     remove_thumbnail_file(p.get("thumbnail_filename"))
     posts.delete_one({"_id": p["_id"]})
     return jsonify(ok=True)
@@ -1990,7 +2548,14 @@ def api_retry_post(pid):
     p = own_post(pid)
     if not p or p["status"] != "failed":
         return err("Nothing to retry.", 404)
-    if p.get("source") == "drive" and p.get("drive_file_id"):
+    post_type = p.get("post_type") or "video"
+    if post_type == "text":
+        pass
+    elif post_type in ("image", "carousel"):
+        items = p.get("media_items") or []
+        if not items or not all(os.path.exists(os.path.join(UPLOADS, os.path.basename(m["filename"]))) for m in items if m.get("filename")):
+            return err("One or more media files are gone (the server restarted). Delete this post and schedule it again.")
+    elif p.get("source") == "drive" and p.get("drive_file_id"):
         if not google_drive_creds(u):
             return err("Connect Google Drive on the Accounts page before retrying this video.")
     else:
@@ -2484,7 +3049,7 @@ def connect_facebook():
         "client_id": E("FB_APP_ID"), "redirect_uri": BASE + "/facebook/callback",
         "state": session["fb_state"],
         "auth_type": "rerequest",
-        "scope": "pages_show_list,pages_read_engagement,pages_manage_posts,publish_video"}).prepare()
+        "scope": FB_SCOPES}).prepare()
     return redirect(q.url)
 
 
@@ -2506,14 +3071,27 @@ def facebook_callback():
     user_token = r2.get("access_token") or r["access_token"]
     pages = fetch_facebook_pages_list(user_token)
     if not pages:
-        return redirect("/accounts?error=No+Facebook+Page+found.+You+must+be+an+admin+of+a+Page")
+        return redirect(
+            "/accounts?error="
+            + requests.utils.quote(
+                "No Facebook Page found. Grant access to your Pages or Business Portfolio during Facebook login."
+            )
+        )
 
     uid = ObjectId(session["uid"])
     u = users.find_one({"_id": uid}) or {}
     synced = sync_fb_default_fields(pages, default_id=u.get("fb_page_id"))
     synced["fb_user_token"] = user_token
     users.update_one({"_id": uid}, {"$set": synced})
-    msg = f"Facebook ({len(pages)} Pages)" if len(pages) > 1 else (synced["fb_page_name"] or "Facebook")
+    pub_count = sum(1 for pg in pages if pg.get("can_publish"))
+    view_count = len(pages) - pub_count
+    if len(pages) > 1:
+        suffix = f", {view_count} view-only" if view_count else ""
+        msg = f"Facebook ({len(pages)} Pages{suffix})"
+    elif view_count:
+        msg = f"{synced['fb_page_name'] or 'Facebook'} (view-only access)"
+    else:
+        msg = synced["fb_page_name"] or "Facebook"
     return redirect(f"/accounts?connected={requests.utils.quote(msg)}")
 
 
@@ -2527,20 +3105,94 @@ def _fb_json(resp):
         return {"error": {"message": f"HTTP {resp.status_code}: {resp.text[:200]}"}}
 
 
-def upload_facebook(u, p, page_id=None):
-    """Resumable (chunked) Page video upload: start -> transfer chunks -> finish.
+def _fb_post_message(p):
+    title = (p.get("title") or "").strip()
+    desc = (p.get("description") or "").strip()
+    if title and desc and desc != title:
+        return f"{title}\n\n{desc}"[:5000]
+    return (title or desc)[:5000]
 
-    Never holds more than one chunk in memory (the old single multipart POST
-    buffered the entire file in RAM)."""
+
+def upload_facebook(u, p, page_id=None):
+    """Publish Facebook Page text/link posts, single photos, multi-photo posts, or chunked videos."""
     pid = page_id if page_id is not None else p.get("fb_page_id")
     pg = get_fb_page_entry(u, page_id=pid, strict=bool(pid))
-    if not pg or not pg.get("access_token"):
+    if not pg:
         raise RuntimeError("Selected Facebook Page is no longer connected.")
+    if not pg.get("can_publish") or not pg.get("access_token"):
+        raise RuntimeError(f"\"{pg.get('name') or 'Facebook Page'}\" has viewing access only and cannot be published to.")
+    token = pg["access_token"]
+    post_type = p.get("post_type") or "video"
+    g_url = f"https://graph.facebook.com/{FB_API}"
+
+    if post_type == "text":
+        data = {"message": _fb_post_message(p), "access_token": token}
+        if p.get("fb_link"):
+            data["link"] = p["fb_link"]
+        r = _fb_json(requests.post(f"{g_url}/{pg['id']}/feed", data=data, timeout=60))
+        if not r.get("id"):
+            raise RuntimeError((r.get("error") or {}).get("message") or str(r))
+        return f"https://facebook.com/{r['id']}"
+
+    if post_type == "image":
+        items = p.get("media_items") or []
+        if not items or not items[0].get("filename"):
+            raise RuntimeError("Image file is missing.")
+        fname = os.path.basename(items[0]["filename"])
+        img_path = safe_join(UPLOADS, fname)
+        if not img_path or not os.path.isfile(img_path):
+            raise RuntimeError("Image file is missing on server disk.")
+        mime = items[0].get("mime_type") or IMAGE_MIME.get(os.path.splitext(fname)[1].lower(), "image/jpeg")
+        with open(img_path, "rb") as ifh:
+            r = _fb_json(requests.post(
+                f"{g_url}/{pg['id']}/photos",
+                data={"caption": _fb_post_message(p), "published": "true", "access_token": token},
+                files={"source": (fname, ifh, mime)},
+                timeout=120,
+            ))
+        photo_id = r.get("post_id") or r.get("id")
+        if not photo_id:
+            raise RuntimeError((r.get("error") or {}).get("message") or str(r))
+        return f"https://facebook.com/{photo_id}"
+
+    if post_type == "carousel":
+        items = p.get("media_items") or []
+        if len(items) < 2:
+            raise RuntimeError("Carousel post requires at least 2 images.")
+        if any(m.get("kind") == "video" for m in items):
+            raise RuntimeError("Facebook multi-photo posts support images only.")
+        attached = []
+        for idx, item in enumerate(items):
+            fname = os.path.basename(item.get("filename") or "")
+            img_path = safe_join(UPLOADS, fname) if fname else None
+            if not img_path or not os.path.isfile(img_path):
+                raise RuntimeError(f"Carousel image #{idx + 1} is missing on server disk.")
+            mime = item.get("mime_type") or IMAGE_MIME.get(os.path.splitext(fname)[1].lower(), "image/jpeg")
+            with open(img_path, "rb") as ifh:
+                up = _fb_json(requests.post(
+                    f"{g_url}/{pg['id']}/photos",
+                    data={"published": "false", "access_token": token},
+                    files={"source": (fname, ifh, mime)},
+                    timeout=120,
+                ))
+            fbid = up.get("id")
+            if not fbid:
+                raise RuntimeError((up.get("error") or {}).get("message") or str(up))
+            attached.append({"media_fbid": str(fbid)})
+        feed_data = {
+            "message": _fb_post_message(p),
+            "attached_media": json.dumps(attached),
+            "access_token": token,
+        }
+        r = _fb_json(requests.post(f"{g_url}/{pg['id']}/feed", data=feed_data, timeout=60))
+        if not r.get("id"):
+            raise RuntimeError((r.get("error") or {}).get("message") or str(r))
+        return f"https://facebook.com/{r['id']}"
+
     video_path = os.path.join(UPLOADS, p["filename"])
     file_size = os.path.getsize(video_path)
     if file_size <= 0:
         raise RuntimeError("Video file is empty.")
-    token = pg["access_token"]
     fb_url = f"https://graph-video.facebook.com/{FB_API}/{pg['id']}/videos"
 
     start = _fb_json(requests.post(fb_url, data={
@@ -2658,7 +3310,7 @@ def instagram_callback():
         return redirect(
             "/accounts?error="
             + requests.utils.quote(
-                "No Instagram Business or Creator account found. Link your Instagram Professional account to a Facebook Page you admin."
+                "No Instagram Business or Creator account found. Link your Instagram Professional account to a Facebook Page or Business Portfolio you can access."
             )
         )
 
@@ -2667,55 +3319,210 @@ def instagram_callback():
         {"_id": uid},
         {"$set": {"ig_accounts": ig_accounts, "ig_user_token": user_token}},
     )
+    pub_count = sum(1 for a in ig_accounts if a.get("can_publish"))
+    view_count = len(ig_accounts) - pub_count
     if len(ig_accounts) > 1:
-        msg = f"Instagram ({len(ig_accounts)} accounts)"
+        suffix = f", {view_count} view-only" if view_count else ""
+        msg = f"Instagram ({len(ig_accounts)} accounts{suffix})"
     else:
         uname = ig_accounts[0].get("username")
-        msg = f"@{uname}" if uname else (ig_accounts[0].get("name") or "Instagram")
+        base_name = f"@{uname}" if uname else (ig_accounts[0].get("name") or "Instagram")
+        msg = f"{base_name} (view-only access)" if view_count else base_name
     return redirect(f"/accounts?connected={requests.utils.quote(msg)}")
+
+
+def _ig_tokens_for(u, acct):
+    out = []
+    # Business Portfolio & IG Graph API publishing officially use the User Access Token;
+    # keep the linked Page token as fallback if needed.
+    for tok in (u.get("ig_user_token"), acct.get("access_token")):
+        if tok and tok not in out:
+            out.append(tok)
+    return out
+
+
+def _ig_wait_container(g_url, container_id, token, label="media", max_polls=45, sleep_sec=4):
+    status_code = None
+    for _ in range(max_polls):
+        st = requests.get(
+            f"{g_url}/{container_id}",
+            params={"fields": "status_code,status", "access_token": token},
+            timeout=20,
+        ).json()
+        if "error" in st:
+            raise RuntimeError((st.get("error") or {}).get("message") or str(st))
+        status_code = st.get("status_code")
+        if status_code in ("FINISHED", "PUBLISHED"):
+            return status_code
+        if status_code in ("ERROR", "EXPIRED"):
+            detail = st.get("status") or status_code
+            raise RuntimeError(f"Instagram rejected the {label} during processing ({detail}).")
+        time.sleep(sleep_sec)
+    raise RuntimeError(f"Instagram took too long to process the {label}. Please retry.")
+
+
+def _ig_publish_container(g_url, ig_id, container_id, token, acct):
+    pub = requests.post(
+        f"{g_url}/{ig_id}/media_publish",
+        data={"creation_id": container_id, "access_token": token},
+        timeout=30,
+    ).json()
+    media_id = pub.get("id")
+    if not media_id:
+        msg = (pub.get("error") or {}).get("message") or str(pub)
+        raise RuntimeError(f"Instagram publish failed: {msg}")
+    try:
+        perm = requests.get(
+            f"{g_url}/{media_id}",
+            params={"fields": "permalink", "access_token": token},
+            timeout=15,
+        ).json()
+        if perm.get("permalink"):
+            return perm["permalink"]
+    except Exception:
+        pass
+    username = (acct.get("username") or "").lstrip("@")
+    return f"https://www.instagram.com/{username}/" if username else "https://www.instagram.com/"
+
+
+def _ig_is_auth_error(resp_json):
+    err_obj = (resp_json or {}).get("error") or {}
+    return err_obj.get("code") in (10, 100, 190, 200, 803) or err_obj.get("type") == "OAuthException"
+
+
+def _ig_post_with_token_fallback(url, data, tokens, timeout=30):
+    last_resp = {}
+    for tok in tokens:
+        payload = dict(data, access_token=tok)
+        resp = requests.post(url, data=payload, timeout=timeout).json()
+        if resp.get("id"):
+            return resp, tok
+        last_resp = resp
+        if not _ig_is_auth_error(resp):
+            return resp, tok
+    return last_resp, tokens[0]
 
 
 def upload_instagram(u, p, ig_id=None):
     acct = get_ig_account_entry(u, ig_id=ig_id, strict=bool(ig_id))
     if not acct:
         raise RuntimeError("Selected Instagram account is no longer connected.")
+    if not acct.get("can_publish"):
+        disp = f"@{acct['username']}" if acct.get("username") else (acct.get("name") or "Instagram")
+        raise RuntimeError(f"\"{disp}\" has viewing access only and cannot be published to.")
 
-    token = acct.get("access_token") or u.get("ig_user_token")
-    if not token:
+    tokens = _ig_tokens_for(u, acct)
+    if not tokens:
         raise RuntimeError("Instagram token is missing. Please reconnect Instagram.")
+
+    post_type = p.get("post_type") or "video"
+    caption = _fb_post_message(p) if post_type in ("image", "carousel") else post_caption(p)
+    g_url = f"https://graph.facebook.com/{FB_API}"
+    pid = str(p["_id"])
+
+    if post_type == "image":
+        if not BASE.startswith("https://"):
+            raise RuntimeError("Instagram image publishing requires a public HTTPS BASE_URL so Meta can fetch the image.")
+        items = p.get("media_items") or []
+        if not items or not items[0].get("filename"):
+            raise RuntimeError("Image file is missing.")
+        fname = os.path.basename(items[0]["filename"])
+        if not os.path.isfile(os.path.join(UPLOADS, fname)):
+            raise RuntimeError("Image file is missing on server disk.")
+        img_url = f"{BASE}/media/item/{pid}/0/{item_signature(pid, 0, fname)}"
+        init_resp, active_token = _ig_post_with_token_fallback(
+            f"{g_url}/{acct['id']}/media",
+            {"image_url": img_url, "caption": caption},
+            tokens,
+        )
+        container_id = init_resp.get("id")
+        if not container_id:
+            msg = (init_resp.get("error") or {}).get("message") or str(init_resp)
+            raise RuntimeError(f"Instagram image container failed: {msg}")
+        _ig_wait_container(g_url, container_id, active_token, label="image", max_polls=20, sleep_sec=2)
+        return _ig_publish_container(g_url, acct["id"], container_id, active_token, acct)
+
+    if post_type == "carousel":
+        if not BASE.startswith("https://"):
+            raise RuntimeError("Instagram carousel publishing requires a public HTTPS BASE_URL so Meta can fetch the media items.")
+        items = p.get("media_items") or []
+        if len(items) < 2 or len(items) > MAX_CAROUSEL_ITEMS:
+            raise RuntimeError(f"Instagram carousels require between 2 and {MAX_CAROUSEL_ITEMS} items.")
+        active_token = tokens[0]
+        child_ids = []
+        for idx, item in enumerate(items):
+            fname = os.path.basename(item.get("filename") or "")
+            if not fname or not os.path.isfile(os.path.join(UPLOADS, fname)):
+                raise RuntimeError(f"Carousel item #{idx + 1} is missing on server disk.")
+            item_url = f"{BASE}/media/item/{pid}/{idx}/{item_signature(pid, idx, fname)}"
+            if item.get("kind") == "video":
+                child_payload = {"media_type": "VIDEO", "video_url": item_url, "is_carousel_item": "true"}
+            else:
+                child_payload = {"image_url": item_url, "is_carousel_item": "true"}
+            cand_tokens = tokens if idx == 0 else [active_token]
+            c_resp, used_tok = _ig_post_with_token_fallback(
+                f"{g_url}/{acct['id']}/media", child_payload, cand_tokens
+            )
+            if idx == 0:
+                active_token = used_tok
+            cid = c_resp.get("id")
+            if not cid:
+                msg = (c_resp.get("error") or {}).get("message") or str(c_resp)
+                raise RuntimeError(f"Instagram carousel item #{idx + 1} failed: {msg}")
+            child_ids.append(cid)
+            _ig_wait_container(
+                g_url,
+                cid,
+                active_token,
+                label=f"carousel item #{idx + 1}",
+                max_polls=45 if item.get("kind") == "video" else 20,
+                sleep_sec=4 if item.get("kind") == "video" else 2,
+            )
+        parent_resp = requests.post(
+            f"{g_url}/{acct['id']}/media",
+            data={
+                "media_type": "CAROUSEL",
+                "children": ",".join(child_ids),
+                "caption": caption,
+                "access_token": active_token,
+            },
+            timeout=30,
+        ).json()
+        parent_id = parent_resp.get("id")
+        if not parent_id:
+            msg = (parent_resp.get("error") or {}).get("message") or str(parent_resp)
+            raise RuntimeError(f"Instagram carousel container failed: {msg}")
+        _ig_wait_container(g_url, parent_id, active_token, label="carousel", max_polls=30, sleep_sec=3)
+        return _ig_publish_container(g_url, acct["id"], parent_id, active_token, acct)
+
+    if post_type == "text":
+        raise RuntimeError("Instagram does not support text-only posts.")
 
     path = os.path.join(UPLOADS, p["filename"])
     file_size = os.path.getsize(path)
     if file_size <= 0:
         raise RuntimeError("Video file is empty.")
 
-    caption = post_caption(p)
     share_to_feed = "true" if p.get("ig_share_to_feed", True) else "false"
-
-    g_url = f"https://graph.facebook.com/{FB_API}"
-
-
     init_data = {
         "media_type": "REELS",
         "upload_type": "resumable",
         "caption": caption,
         "share_to_feed": share_to_feed,
-        "access_token": token,
     }
     thumb_rel = post_thumbnail_url(p)
     if thumb_rel and BASE.startswith("https://"):
         init_data["cover_url"] = BASE + thumb_rel
-    init_resp = requests.post(f"{g_url}/{acct['id']}/media", data=init_data, timeout=30).json()
+    init_resp, token = _ig_post_with_token_fallback(f"{g_url}/{acct['id']}/media", init_data, tokens)
     if not init_resp.get("id") and "cover_url" in init_data:
         app.logger.warning("Instagram container init with cover_url failed, retrying without cover_url: %s", init_resp)
         init_data.pop("cover_url", None)
-        init_resp = requests.post(f"{g_url}/{acct['id']}/media", data=init_data, timeout=30).json()
+        init_resp, token = _ig_post_with_token_fallback(f"{g_url}/{acct['id']}/media", init_data, tokens)
     container_id = init_resp.get("id")
     if not container_id:
         msg = (init_resp.get("error") or {}).get("message") or str(init_resp)
         raise RuntimeError(f"Instagram container init failed: {msg}")
     upload_uri = init_resp.get("uri") or f"https://rupload.facebook.com/ig-api-upload/{FB_API}/{container_id}"
-
 
     with open(path, "rb") as fh:
         up_res = requests.post(
@@ -2740,51 +3547,8 @@ def upload_instagram(u, p, ig_id=None):
     except ValueError:
         pass
 
-
-    status_code = None
-    for _ in range(45):
-        st = requests.get(
-            f"{g_url}/{container_id}",
-            params={"fields": "status_code,status", "access_token": token},
-            timeout=20,
-        ).json()
-        if "error" in st:
-            raise RuntimeError((st.get("error") or {}).get("message") or str(st))
-        status_code = st.get("status_code")
-        if status_code in ("FINISHED", "PUBLISHED"):
-            break
-        if status_code in ("ERROR", "EXPIRED"):
-            detail = st.get("status") or status_code
-            raise RuntimeError(f"Instagram rejected the video during processing ({detail}).")
-        time.sleep(4)
-    if status_code not in ("FINISHED", "PUBLISHED"):
-        raise RuntimeError("Instagram took too long to process the video. Please retry.")
-
-
-    pub = requests.post(
-        f"{g_url}/{acct['id']}/media_publish",
-        data={"creation_id": container_id, "access_token": token},
-        timeout=30,
-    ).json()
-    media_id = pub.get("id")
-    if not media_id:
-        msg = (pub.get("error") or {}).get("message") or str(pub)
-        raise RuntimeError(f"Instagram publish failed: {msg}")
-
-
-    try:
-        perm = requests.get(
-            f"{g_url}/{media_id}",
-            params={"fields": "permalink", "access_token": token},
-            timeout=15,
-        ).json()
-        if perm.get("permalink"):
-            return perm["permalink"]
-    except Exception:
-        pass
-
-    username = (acct.get("username") or "").lstrip("@")
-    return f"https://www.instagram.com/{username}/" if username else "https://www.instagram.com/"
+    _ig_wait_container(g_url, container_id, token, label="video", max_polls=45, sleep_sec=4)
+    return _ig_publish_container(g_url, acct["id"], container_id, token, acct)
 
 
 @app.route("/connect/tiktok")
@@ -3140,10 +3904,23 @@ def process_post(p):
         if not (res.get(job["key"], {}).get("ok") or (job["legacy_key"] and res.get(job["legacy_key"], {}).get("ok")))
     ]
 
+    post_type = p.get("post_type") or "video"
     temp_drive_filename = None
     prep_error = None
     if pending_jobs:
-        if p.get("source") == "drive" and p.get("drive_file_id"):
+        if post_type == "text":
+            pass
+        elif post_type in ("image", "carousel"):
+            items = p.get("media_items") or []
+            if not items:
+                prep_error = "Media files are missing on server disk."
+            else:
+                for idx, item in enumerate(items):
+                    fname = os.path.basename((item or {}).get("filename") or "")
+                    if not fname or not os.path.exists(os.path.join(UPLOADS, fname)):
+                        prep_error = f"Media file #{idx + 1} is missing on server disk."
+                        break
+        elif p.get("source") == "drive" and p.get("drive_file_id"):
             try:
                 temp_drive_filename, _ = download_drive_video_to_disk(u, p["drive_file_id"])
                 p["filename"] = temp_drive_filename
@@ -3179,11 +3956,14 @@ def process_post(p):
             for j in jobs
         )
         finish("done" if done else "failed")
-        if done and not temp_drive_filename and p.get("filename"):
-            try:
-                os.remove(os.path.join(UPLOADS, p["filename"]))
-            except OSError:
-                pass
+        if done:
+            if not temp_drive_filename and p.get("filename"):
+                try:
+                    os.remove(os.path.join(UPLOADS, p["filename"]))
+                except OSError:
+                    pass
+            if p.get("media_items"):
+                remove_media_items(p.get("media_items"))
     finally:
         if temp_drive_filename:
             try:
