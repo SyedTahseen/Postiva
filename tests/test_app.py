@@ -757,3 +757,109 @@ def test_signed_media_item_route(client, m, make_user):
     assert client.get(f"/media/item/{pid}/0/deadbeefdeadbeef").status_code in (403, 404)
 
 
+def test_signed_video_media_route_and_drive_active_filename(client, m, make_user):
+    name, _ = make_user()
+    uid = str(m.users.find_one({"username": name})["_id"])
+    fname = "signed_reel.mp4"
+    open(os.path.join(m.UPLOADS, fname), "wb").write(b"\x00\x00\x00\x18ftypmp42" + b"0" * 32)
+    pid = str(m.posts.insert_one({
+        "user_id": uid, "post_type": "video", "title": "Drive Reel", "platforms": ["instagram"],
+        "publish_at": "2030-01-01T00:00:00", "status": "posting",
+        "source": "drive", "active_video_filename": fname,
+    }).inserted_id)
+
+    good_sig = m.video_signature(pid, fname)
+    r = client.get(f"/media/video/{pid}/{good_sig}", headers={"Range": "bytes=0-15"})
+    assert r.status_code in (200, 206)
+    assert r.mimetype == "video/mp4"
+    assert client.get(f"/media/video/{pid}/deadbeefdeadbeef").status_code == 404
+
+
+def test_upload_instagram_reel_video_url_and_rupload_fallback(m, monkeypatch):
+    monkeypatch.setattr(m, "BASE", "https://postiva.example")
+    monkeypatch.setattr(m.time, "sleep", lambda *_: None)
+    fname = "reel_fix.mp4"
+    vpath = os.path.join(m.UPLOADS, fname)
+    raw = b"\x00\x00\x00\x18ftypmp42" + b"0" * 32
+    open(vpath, "wb").write(raw)
+    png_thumb = "reel_thumb.png"
+    open(os.path.join(m.THUMBS, png_thumb), "wb").write(b"\x89PNG\r\n\x1a\n" + b"0" * 16)
+
+    u = {
+        "ig_accounts": [{"id": "ig1", "username": "idunnlab", "ig_user_token": "tok", "can_publish": True}],
+    }
+    post = {
+        "_id": "reel1", "post_type": "video", "title": "My Reel", "description": "Cap",
+        "filename": fname, "thumbnail_filename": png_thumb,
+    }
+
+    # 1. Prefers video_url on HTTPS and skips non-JPEG PNG cover_url
+    calls = []
+
+    def fake_post_url_ok(url, data=None, headers=None, timeout=None):
+        calls.append((url, dict(data or {}), dict(headers or {})))
+        if url.endswith("/ig1/media"):
+            return _FakeResp({"id": "cnt_url"})
+        if url.endswith("/ig1/media_publish"):
+            return _FakeResp({"id": "pub_url"})
+        return _FakeResp({})
+
+    def fake_get_ok(url, params=None, timeout=None):
+        if "pub_url" in url:
+            return _FakeResp({"permalink": "https://instagram.com/reel/ok"})
+        return _FakeResp({"status_code": "FINISHED"})
+
+    monkeypatch.setattr(m.requests, "post", fake_post_url_ok)
+    monkeypatch.setattr(m.requests, "get", fake_get_ok)
+    assert m.upload_instagram(u, post, ig_id="ig1") == "https://instagram.com/reel/ok"
+    assert calls[0][1]["video_url"].startswith("https://postiva.example/media/video/reel1/")
+    assert "cover_url" not in calls[0][1]
+
+    # 2. Falls back to rupload with explicit Content-Length & video/mp4 Content-Type when video_url fails
+    calls.clear()
+
+    def fake_post_fallback(url, data=None, headers=None, timeout=None):
+        calls.append((url, data if isinstance(data, dict) else "<stream>", dict(headers or {})))
+        if url.endswith("/ig1/media") and isinstance(data, dict) and data.get("video_url"):
+            return _FakeResp({"error": {"message": "Could not fetch video_url"}})
+        if url.endswith("/ig1/media") and isinstance(data, dict) and data.get("upload_type") == "resumable":
+            return _FakeResp({"id": "cnt_res", "uri": "https://rupload.facebook.com/ig-api-upload/v21.0/cnt_res"})
+        if "rupload.facebook.com" in url:
+            return _FakeResp({"success": True})
+        if url.endswith("/ig1/media_publish"):
+            return _FakeResp({"id": "pub_res"})
+        return _FakeResp({})
+
+    monkeypatch.setattr(m.requests, "post", fake_post_fallback)
+    assert m.upload_instagram(u, post, ig_id="ig1") == "https://instagram.com/reel/ok"
+    rupload_calls = [c for c in calls if "rupload.facebook.com" in c[0]]
+    assert rupload_calls
+    hdrs = rupload_calls[0][2]
+    assert hdrs["Content-Length"] == str(len(raw))
+    assert hdrs["file_size"] == str(len(raw))
+    assert hdrs["Content-Type"] == "video/mp4"
+
+    # 3. Enriches ProcessingFailedError with actionable guidance when both fail
+    class _FailResp:
+        status_code = 400
+        text = '{"debug_info":{"retriable":false,"type":"ProcessingFailedError","message":"Request processing failed"}}'
+
+        def json(self):
+            return {"debug_info": {"retriable": False, "type": "ProcessingFailedError", "message": "Request processing failed"}}
+
+    def fake_post_both_fail(url, data=None, headers=None, timeout=None):
+        if url.endswith("/ig1/media") and isinstance(data, dict) and data.get("video_url"):
+            return _FakeResp({"error": {"message": "Unreachable URL"}})
+        if url.endswith("/ig1/media"):
+            return _FakeResp({"id": "cnt_fail", "uri": "https://rupload.facebook.com/ig-api-upload/v21.0/cnt_fail"})
+        if "rupload.facebook.com" in url:
+            return _FailResp()
+        return _FakeResp({})
+
+    monkeypatch.setattr(m.requests, "post", fake_post_both_fail)
+    with pytest.raises(RuntimeError) as exc:
+        m.upload_instagram(u, post, ig_id="ig1")
+    assert "H.264" in str(exc.value) and "48kHz" in str(exc.value)
+
+
+

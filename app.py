@@ -55,6 +55,14 @@ IMAGE_MIME = {
     ".webp": "image/webp",
 }
 VIDEO_EXT = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v"}
+VIDEO_MIME = {
+    ".mp4": "video/mp4",
+    ".m4v": "video/mp4",
+    ".mov": "video/quicktime",
+    ".webm": "video/webm",
+    ".avi": "video/x-msvideo",
+    ".mkv": "video/x-matroska",
+}
 THUMB_EXT = {".jpg", ".jpeg", ".png", ".webp"}
 THUMB_MIME = {
     ".jpg": "image/jpeg",
@@ -1444,6 +1452,12 @@ def item_signature(post_id, idx, filename):
     return hmac.new(key, msg, hashlib.sha256).hexdigest()[:24]
 
 
+def video_signature(post_id, filename):
+    key = (app.secret_key or "postiva").encode("utf-8")
+    msg = f"video:{post_id}:{filename}".encode("utf-8")
+    return hmac.new(key, msg, hashlib.sha256).hexdigest()[:24]
+
+
 def validate_http_url(raw):
     s = str(raw or "").strip()
     if not s:
@@ -1786,8 +1800,39 @@ def serve_media_item(pid, idx, sig):
     full = safe_join(UPLOADS, fname)
     if not full or not os.path.isfile(full):
         return err("Not found.", 404)
-    resp = send_from_directory(UPLOADS, fname, mimetype=items[idx].get("mime_type") or None)
+    resp = send_from_directory(UPLOADS, fname, mimetype=items[idx].get("mime_type") or None, conditional=True)
     resp.headers["Cache-Control"] = "public, max-age=86400"
+    return resp
+
+
+@app.get("/media/video/<pid>/<sig>")
+def serve_video_media(pid, sig):
+    try:
+        oid = ObjectId(pid)
+    except InvalidId:
+        return err("Not found.", 404)
+    p = posts.find_one({"_id": oid}, {"filename": 1, "active_video_filename": 1})
+    if not p:
+        return err("Not found.", 404)
+    matched = None
+    for candidate in (p.get("active_video_filename"), p.get("filename")):
+        fname = os.path.basename(str(candidate or ""))
+        if fname and hmac.compare_digest(str(sig or ""), video_signature(pid, fname)):
+            matched = fname
+            break
+    if not matched:
+        return err("Not found.", 404)
+    full = safe_join(UPLOADS, matched)
+    if not full or not os.path.isfile(full):
+        return err("Not found.", 404)
+    ext = os.path.splitext(matched)[1].lower()
+    resp = send_from_directory(
+        UPLOADS,
+        matched,
+        mimetype=VIDEO_MIME.get(ext, "video/mp4"),
+        conditional=True,
+    )
+    resp.headers["Cache-Control"] = "private, max-age=3600"
     return resp
 
 
@@ -3498,57 +3543,119 @@ def upload_instagram(u, p, ig_id=None):
     if post_type == "text":
         raise RuntimeError("Instagram does not support text-only posts.")
 
-    path = os.path.join(UPLOADS, p["filename"])
+    fname = os.path.basename(str(p.get("filename") or ""))
+    path = safe_join(UPLOADS, fname) if fname else None
+    if not path or not os.path.isfile(path):
+        raise RuntimeError("Video file is missing on server disk.")
     file_size = os.path.getsize(path)
     if file_size <= 0:
         raise RuntimeError("Video file is empty.")
+    video_ext = os.path.splitext(fname)[1].lower()
+    video_mime = VIDEO_MIME.get(video_ext, "video/mp4")
 
     share_to_feed = "true" if p.get("ig_share_to_feed", True) else "false"
-    init_data = {
+    init_base = {
         "media_type": "REELS",
-        "upload_type": "resumable",
         "caption": caption,
         "share_to_feed": share_to_feed,
     }
+    # Meta Reels API only accepts JPEG cover_url images.
+    thumb_fname = os.path.basename(str(p.get("thumbnail_filename") or ""))
     thumb_rel = post_thumbnail_url(p)
-    if thumb_rel and BASE.startswith("https://"):
-        init_data["cover_url"] = BASE + thumb_rel
-    init_resp, token = _ig_post_with_token_fallback(f"{g_url}/{acct['id']}/media", init_data, tokens)
-    if not init_resp.get("id") and "cover_url" in init_data:
-        app.logger.warning("Instagram container init with cover_url failed, retrying without cover_url: %s", init_resp)
-        init_data.pop("cover_url", None)
-        init_resp, token = _ig_post_with_token_fallback(f"{g_url}/{acct['id']}/media", init_data, tokens)
-    container_id = init_resp.get("id")
-    if not container_id:
-        msg = (init_resp.get("error") or {}).get("message") or str(init_resp)
-        raise RuntimeError(f"Instagram container init failed: {msg}")
-    upload_uri = init_resp.get("uri") or f"https://rupload.facebook.com/ig-api-upload/{FB_API}/{container_id}"
+    cover_url = None
+    if thumb_rel and BASE.startswith("https://") and os.path.splitext(thumb_fname)[1].lower() in (".jpg", ".jpeg"):
+        cover_url = BASE + thumb_rel
 
-    with open(path, "rb") as fh:
-        up_res = requests.post(
-            upload_uri,
-            headers={
-                "Authorization": f"OAuth {token}",
-                "offset": "0",
-                "file_size": str(file_size),
-                "Content-Type": "application/octet-stream",
-            },
-            data=fh,
-            timeout=3600,
-        )
-    if up_res.status_code >= 400:
-        raise RuntimeError(f"Instagram video upload failed ({up_res.status_code}): {up_res.text[:220]}")
+    def _try_video_url(use_cover):
+        data = dict(init_base)
+        data["video_url"] = f"{BASE}/media/video/{pid}/{video_signature(pid, fname)}"
+        if use_cover and cover_url:
+            data["cover_url"] = cover_url
+        init_resp, active_tok = _ig_post_with_token_fallback(f"{g_url}/{acct['id']}/media", data, tokens)
+        if not init_resp.get("id") and "cover_url" in data:
+            log.warning("Instagram video_url init with cover_url failed, retrying without cover_url: %s", safe_err(init_resp, 220))
+            data.pop("cover_url", None)
+            init_resp, active_tok = _ig_post_with_token_fallback(f"{g_url}/{acct['id']}/media", data, tokens)
+        cid = init_resp.get("id")
+        if not cid:
+            msg = (init_resp.get("error") or {}).get("message") or str(init_resp)
+            raise RuntimeError(f"Instagram container init failed: {msg}")
+        _ig_wait_container(g_url, cid, active_tok, label="video", max_polls=45, sleep_sec=4)
+        return cid, active_tok
+
+    def _try_resumable(use_cover):
+        data = dict(init_base, upload_type="resumable")
+        if use_cover and cover_url:
+            data["cover_url"] = cover_url
+        init_resp, active_tok = _ig_post_with_token_fallback(f"{g_url}/{acct['id']}/media", data, tokens)
+        if not init_resp.get("id") and "cover_url" in data:
+            log.warning("Instagram container init with cover_url failed, retrying without cover_url: %s", safe_err(init_resp, 220))
+            data.pop("cover_url", None)
+            init_resp, active_tok = _ig_post_with_token_fallback(f"{g_url}/{acct['id']}/media", data, tokens)
+        cid = init_resp.get("id")
+        if not cid:
+            msg = (init_resp.get("error") or {}).get("message") or str(init_resp)
+            raise RuntimeError(f"Instagram container init failed: {msg}")
+        upload_uri = init_resp.get("uri") or f"https://rupload.facebook.com/ig-api-upload/{FB_API}/{cid}"
+        with open(path, "rb") as fh:
+            up_res = requests.post(
+                upload_uri,
+                headers={
+                    "Authorization": f"OAuth {active_tok}",
+                    "offset": "0",
+                    "file_size": str(file_size),
+                    "Content-Length": str(file_size),
+                    "Content-Type": video_mime,
+                },
+                data=fh,
+                timeout=3600,
+            )
+        if up_res.status_code >= 400:
+            raise RuntimeError(f"Instagram video upload failed ({up_res.status_code}): {up_res.text[:220]}")
+        try:
+            up_json = up_res.json()
+            if up_json.get("debug_info") and not up_json.get("success", True):
+                raise RuntimeError(up_json["debug_info"].get("message") or str(up_json))
+            if "error" in up_json:
+                raise RuntimeError((up_json.get("error") or {}).get("message") or str(up_json))
+        except ValueError:
+            pass
+        _ig_wait_container(g_url, cid, active_tok, label="video", max_polls=45, sleep_sec=4)
+        return cid, active_tok
+
+    def _run_with_cover_retry(fn):
+        try:
+            return fn(use_cover=bool(cover_url))
+        except Exception as e:
+            if not cover_url:
+                raise
+            log.warning("Instagram video upload with cover_url failed (%s); retrying fresh container without cover_url", safe_err(e, 220))
+            return fn(use_cover=False)
+
+    last_err = None
+    # Prefer async video_url ingestion when BASE is public HTTPS to avoid rupload's ~35s ProcessingFailedError timeout.
+    if BASE.startswith("https://"):
+        try:
+            container_id, token = _run_with_cover_retry(_try_video_url)
+            return _ig_publish_container(g_url, acct["id"], container_id, token, acct)
+        except Exception as e:
+            last_err = e
+            log.warning("Instagram video_url upload failed (%s); falling back to resumable upload", safe_err(e, 260))
+
     try:
-        up_json = up_res.json()
-        if up_json.get("debug_info") and not up_json.get("success", True):
-            raise RuntimeError(up_json["debug_info"].get("message") or str(up_json))
-        if "error" in up_json:
-            raise RuntimeError((up_json.get("error") or {}).get("message") or str(up_json))
-    except ValueError:
-        pass
-
-    _ig_wait_container(g_url, container_id, token, label="video", max_polls=45, sleep_sec=4)
-    return _ig_publish_container(g_url, acct["id"], container_id, token, acct)
+        container_id, token = _run_with_cover_retry(_try_resumable)
+        return _ig_publish_container(g_url, acct["id"], container_id, token, acct)
+    except Exception as e:
+        msg = str(e)
+        if "ProcessingFailedError" in msg or "Request processing failed" in msg:
+            hint = (
+                " Ensure the video is MP4 (H.264 video, AAC 48kHz audio, faststart moov atom)"
+                " and within Instagram Reels duration/size limits."
+            )
+            if last_err:
+                hint += f" (Hosted URL attempt also failed: {safe_err(last_err, 160)})"
+            raise RuntimeError(f"{msg}{hint}") from e
+        raise
 
 
 @app.route("/connect/tiktok")
@@ -3924,6 +4031,7 @@ def process_post(p):
             try:
                 temp_drive_filename, _ = download_drive_video_to_disk(u, p["drive_file_id"])
                 p["filename"] = temp_drive_filename
+                posts.update_one({"_id": p["_id"]}, {"$set": {"active_video_filename": temp_drive_filename}})
             except Exception as e:
                 prep_error = f"Google Drive download failed: {safe_err(e, 260)}"
         elif not p.get("filename") or not os.path.exists(os.path.join(UPLOADS, p["filename"])):
@@ -3966,6 +4074,10 @@ def process_post(p):
                 remove_media_items(p.get("media_items"))
     finally:
         if temp_drive_filename:
+            try:
+                posts.update_one({"_id": p["_id"]}, {"$unset": {"active_video_filename": ""}})
+            except Exception:
+                pass
             try:
                 os.remove(os.path.join(UPLOADS, temp_drive_filename))
             except OSError:
